@@ -1,0 +1,10 @@
+[E1000EM]
+Type = NDIS
+Title = "Intel PRO/1000 Gigabit Ethernet (FreeBSD em/lem based)"
+Version = 0.1
+DriverName = E1KEM$
+Xports = NETBEUI, LANDD
+
+[File]
+Name = E1000EM.OS2
+Path = IBMCOM\MACS

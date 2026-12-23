@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# wlink directives for E1000EM.OS2 (mixed 16/32-bit OS/2 LX Physical Device Driver).
+# Modeled on uniaud32 and MultiMac:
+#   Object 1: DATA16 (device headers E1KHLP$ -> E1KEM$ at offset 0, NDIS 2.0.1 tables)
+#   Object 2: CODE16 (16-bit stubs, Ring-3 INIT helper, NDIS thunks, DevHlp trampoline)
+#   Object 3: CGROUP (32-bit flat code, KernVMLock'd)
+#   Object 4: DGROUP (32-bit flat data/BSS, KernVMLock'd)
+# startup16.obj MUST be first, end16.obj MUST be last.
+system os2v2 physdevice
+name E1000EM.OS2
+option quiet,map=E1000EM.map,verbose,caseexact,int,tog,dosseg,eliminate,nodefaultlibs,alignment=16
+option modname='E1000EM'
+option description '@#E1000EM-OS2:0.1.1#@##1## 22 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet NDIS driver for OS/2 and ArcaOS'
+segment class 'DATA16' shared
+segment class 'DATA'   shared
+segment class 'CONST'  shared
+segment class 'BSS'    shared
+
+import DOS32FLATDS             DOSCALLS.370
+import DOSOPEN                 DOSCALLS.70
+import DOSCLOSE                DOSCALLS.59
+import DOSREAD                 DOSCALLS.137
+import DOSWRITE                DOSCALLS.138
+import DOSDEVIOCTL             DOSCALLS.53
+
+import KernBlock               KEE.30
+import KernWakeup              KEE.31
+import KernThunkStackTo16      KEE.40
+import KernThunkStackTo32      KEE.41
+import KernSerialize16BitDD    KEE.42
+import KernUnserialize16BitDD  KEE.43
+import KernArmHook             KEE.44
+import KernAllocateContextHook KEE.45
+import KernCopyIn              KEE.50
+import KernCopyOut             KEE.51
+import KernVMAlloc             KEE.60
+import KernVMFree              KEE.61
+import KernVMLock              KEE.62
+import KernVMUnlock            KEE.63
+import KernLinToPageList       KEE.64
+import KernSelToFlat           KEE.66
+import _KernSISData            KEE.90
+
+file obj/startup16.obj
+file obj/ndis16.obj
+file obj/rt32.obj
+file obj/rt64.obj
+file obj/strat.obj
+file obj/pci.obj
+file obj/mem.obj
+file obj/time.obj
+file obj/ndis.obj
+file obj/dbg.obj
+file obj/em_main.obj
+file obj/em_osdep.obj
+file obj/em_ids.obj
+file obj/e1000_api.obj
+file obj/e1000_mac.obj
+file obj/e1000_nvm.obj
+file obj/e1000_phy.obj
+file obj/e1000_manage.obj
+file obj/e1000_82540.obj
+file obj/e1000_82541.obj
+file obj/e1000_82542.obj
+file obj/e1000_82543.obj
+file obj/e1000_82571.obj
+file obj/e1000_80003es2lan.obj
+file obj/e1000_ich8lan.obj
+file obj/end16.obj

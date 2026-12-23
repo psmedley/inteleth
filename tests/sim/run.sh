@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run src/E1000EM.OS2 against QEMU's emulated adapters. Needs nasm, gcc -m32, qemu-system-i386, python3.
+#   sh tests/sim/run.sh [device ...]      default: all of the cases below
+#   e1000 (82540EM) e1000-82544gc e1000-82545em e1000e (82574L)   the full test
+#   none    no adapter            poll   PROTOCOL.INI IRQ = 5: no interrupt ever arrives
+#   second  two adapters, ADAPTER = 2 and NETADDRESS
+cd "$(dirname "$0")" || exit 1
+T=${TMPDIR:-/tmp}/e1000em-sim; mkdir -p "$T"
+nasm -f elf32 low.asm -o "$T/low.o" &&
+gcc -m32 -O1 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -mno-sse -mno-mmx -fno-asynchronous-unwind-tables \
+    -Wall -Wno-main -Wno-misleading-indentation -c sim.c -o "$T/sim.o" &&
+ld -m elf_i386 -z noexecstack --no-warn-rwx-segments -T link.ld -o "$T/sim.elf" "$T/low.o" "$T/sim.o" || exit 1
+rc=0
+[ $# -gt 0 ] || set -- e1000 e1000-82544gc e1000-82545em e1000e none poll second
+for dev; do
+   ini=protocol.ini
+   case $dev in
+   none)   d="-net none"; m=pc; a=noadapter ;;
+   poll)   d="-device e1000,netdev=n0,mac=52:54:00:12:34:56"; m=pc; a="basic expect=IRQ=5 INTx hooked count=0,"
+           ini="$T/poll.ini"; { cat protocol.ini; echo "IRQ = 5"; } >"$ini" ;;
+   second) d="-nic none -device e1000,addr=5 -device e1000e,addr=6,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="basic expect=MAC=02:AA:BB:CC:DD:01 PERMANENT=52:54:00:12:34:56,"
+           ini="$T/second.ini"; { cat protocol.ini; printf 'Adapter=2 ; the 82574L\r\nNetAddress = "02AABBCCDD01"'; } >"$ini" ;;
+   e1000e) d="-device $dev,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a=linktest ;;
+   *)      d="-device $dev,netdev=n0,mac=52:54:00:12:34:56"; m=pc; a=linktest ;;
+   esac
+   [ $dev = none ] || d="-netdev socket,id=n0,udp=127.0.0.1:5561,localaddr=127.0.0.1:5562 $d"
+   python3 -I peer.py 5561 5562 5563 & peer=$!
+   timeout 300 qemu-system-i386 -M $m -m 128 -display none -no-reboot -kernel "$T/sim.elf" -append "$a" \
+      -initrd "../../src/E1000EM.OS2,$ini" -debugcon "file:$T/$dev.log" -serial "file:$T/$dev.com1" \
+      -device isa-debug-exit,iobase=0xf4,iosize=1 -qmp tcp:127.0.0.1:5563,server=on,wait=off $d $QEMU_EXTRA 2>"$T/$dev.err"
+   kill $peer; wait $peer 2>/dev/null
+   if grep -q "SIM: ALL PASSED" "$T/$dev.log"; then echo "$dev: passed ($(grep -c '^  ok' "$T/$dev.log") checks)"
+   else echo "$dev: FAILED, see $T/$dev.log"; grep -E "FAIL|PANIC" "$T/$dev.log" | head; rc=1; fi
+done
+exit $rc

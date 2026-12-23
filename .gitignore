@@ -1,0 +1,4 @@
+src/obj/
+src/*.map
+src/*.OS2
+__pycache__/
