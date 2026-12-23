@@ -4,15 +4,16 @@ An NDIS 2.0.1 MAC driver for the Intel gigabit adapters that FreeBSD drives with
 comes from the [iwlwifi driver](https://github.com/psmedley/iwlwifi) (mixed 16/32-bit LX physical device driver, Open Watcom,
 no IBM DDK); the adapter side is FreeBSD's Intel shared code, compiled unmodified. There is no GenMAC interface.
 
-> **Status: 0.1.1, never run on OS/2 or on a real adapter.** The binary passes the tests in `tests/sim`, which run
-> `E1000EM.OS2` itself under QEMU against emulated 82540EM, 82544GC, 82545EM and 82574L adapters with OS/2's services
-> imitated. Keep a CONFIG.SYS you can go back to. [docs/TESTING.md](docs/TESTING.md) says what was and was not covered.
+> **Status: 0.1.1, not yet run on a real adapter.** 0.1.0 works on OS/2 in VirtualBox (82540EM): an 856 MB receive run without a
+> lost frame, and recovery after a reset. Bulk sending, cable unplug and multiple CPUs are still to be tested there. The binary also
+> passes `tests/sim`, which runs `E1000EM.OS2` under QEMU against emulated 82540EM, 82544GC, 82545EM and 82574L adapters with OS/2's
+> services imitated. Keep a CONFIG.SYS you can go back to. [docs/TESTING.md](docs/TESTING.md) says what was and was not covered.
 
 ## Adapters
 
 | Class | Families | State |
 |---|---|---|
-| lem | 82540, 82544, 82545 | 82540EM, 82544GC, 82545EM tested in emulation |
+| lem | 82540, 82544, 82545 | 82540EM works on OS/2 in VirtualBox; 82544GC, 82545EM tested in emulation only |
 | lem | 82542, 82543, 82541, 82546, 82547 | built, untested |
 | em | 82574 | 82574L tested in emulation |
 | em | 82571, 82572, 82573, 82583, 80003ES2LAN | built, untested |

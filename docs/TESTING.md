@@ -15,11 +15,17 @@ protocol. Another process is the other end of the wire. For each of 82540EM, 825
 and in further runs: no adapter, polling with a dead interrupt line, choice of the second adapter, NETADDRESS.
 `tests/rt64/run.sh` checks the 64-bit arithmetic helpers.
 
+### On OS/2
+
+| Date | Version | Machine | Result |
+|---|---|---|---|
+| 24 Dec 2026 | 0.1.0 | VirtualBox, PRO/1000 MT Desktop (82540EM), INTx on IRQ 19 | 608430 frames / 856 MB received, none lost or damaged, all buffers returned; 93775 frames sent, nearly all small; `echo reset` recovers; Resource Manager registration succeeds. Number of CPUs not recorded |
+
 ## What has not
 
-* anything on OS/2 itself: the kernel's real DevHlp/KEE behaviour, the real TCP/IP stack, NETBIND
-* more than one CPU
-* MSI through ACPI.PSD and Resource Manager registration (code taken over from iwlwifi; the harness has neither)
+* any real adapter
+* on OS/2: bulk sending (large frames), cable out and in, more than one CPU (not known to have been covered)
+* MSI through ACPI.PSD (code taken over from iwlwifi; the harness has no PSD, and the 82540EM does not use MSI)
 * shared interrupt lines
 * every family other than the four above, in particular **all ICH and PCH parts** (82566 to I219): their PHY and flash access
   depends on hardware QEMU does not have
@@ -50,8 +56,8 @@ Choose *Intel PRO/1000 MT Desktop (82540EM)*. Compared with QEMU (from reading V
 
 * The link comes up 5 seconds after the last reset (`LinkUpDelay`), so `LINK=down` right after boot is normal, and frames sent before
   that are dropped (`nolink=`). DHCP started early has to retry.
-* The adapter is reset through its I/O ports. QEMU ignores that path, so VirtualBox is its first real test: a failure would show as
-  `STATE=4` or `STATE=7 FAILED`.
+* The adapter is reset through its I/O ports, a path QEMU ignores. It works in VirtualBox; a failure would show as `STATE=4` or
+  `STATE=7 FAILED`.
 * COM1 to a file (Settings, Serial Ports, Raw File) captures the driver's `[Snn]` steps even if the boot hangs.
 
 ## I219-V
