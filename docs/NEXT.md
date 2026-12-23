@@ -1,8 +1,8 @@
 # Next
 
-1. Reports from real hardware: a PCI card (82540/82541), a PCIe card (82571/82574), one ICH and one I219 machine.
-2. igb class (82575 to I211). Add FreeBSD's `e1000_82575.c`, `e1000_i210.c`, `e1000_base.c`, `e1000_mbx.c` and `e1000_vf.c`, drop the stubs in
-   `em_osdep.c`, and give `em_main.c` advanced descriptors, SRRCTL/RXDCTL queue set-up and the igb interrupt mask.
-3. Several adapters at once: a second copy of the driver needs its own device, helper and NIF names.
-4. Transmit without the copy: physical blocks straight into descriptors, REQUEST_QUEUED and TransmitConfirm.
-5. Wake-on-LAN (`em_enable_wakeup`); suspend and resume.
+1. A run with OS2TCPIP's PROTMAN.OS2 and AFINETK.SYS in VirtualBox, then on real hardware.
+2. Once MAC32 has them: MSI, Resource Manager registration, more than one card.
+3. MAC32 1.1 offload (the draft's section 2.7): transmit and receive checksums and TSO; the 8254x and later parts have all three.
+4. Receive straight into the stack's buffers, if `rx_get` can give physical addresses.
+5. igb class (82575 to I211), as described in `docs/NEXT.md` on `main`. The adapter code is shared, so do it there and merge.
+6. Fixes to `src/em` and `src/e1000` belong on `main` first.

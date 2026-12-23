@@ -5,14 +5,14 @@
 [IBMLXCFG]
 
    TCPIP_NIF = TCPIP.NIF
-   E1000EM_NIF = E1000EM.NIF
+   E1KEM32_NIF = E1KEM32.NIF
 
 [TCPIP_NIF]
 
    DriverName = TCPIP$
-   Bindings = E1000EM_NIF
+   Bindings = E1KEM32_NIF
 
-[E1000EM_NIF]
+[E1KEM32_NIF]
 
    DriverName = E1KEM$
 
@@ -32,10 +32,5 @@
    ; Pause frames: 0 none, 1 obey them, 2 send them, 3 both (default)
    ; FLOWCONTROL = 0
 
-   ; Interrupts. MSI = 0: never ask ACPI.PSD for a message-signalled interrupt (PCI Express adapters only use one).
-   ; IRQ = n: hook this line (1-23) instead of the one the PCI configuration names; also turns MSI off.
-   ; MSI = 0
+   ; Hook this interrupt line instead of the one the PCI configuration names.
    ; IRQ = 18
-
-   ; Do not register with the Resource Manager.
-   ; RM = 0

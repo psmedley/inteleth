@@ -6,10 +6,8 @@
 
         .586p
 
-        include segments.inc
-
-CODE32 segment
-        assume cs:FLAT, ds:FLAT, es:FLAT
+CODE32  segment dword public use32 'CODE'
+        assume cs:CODE32
 
         align 4
         public __U8M
@@ -140,6 +138,6 @@ __I8D   proc near
         ret
 __I8D   endp
 
-CODE32 ends
+CODE32  ends
 
         end

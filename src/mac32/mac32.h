@@ -1,0 +1,368 @@
+/**************************************************************************
+ * SPDX-FileCopyrightText: 2026 Michael Greene <mikeos2@gmail.com>
+ * SPDX-License-Identifier: 0BSD
+ *
+ * mac32.h - MAC32: the 32-bit interface between a network MAC and the
+ *           OS2TCPIP stack
+ *
+ * Purpose : The structures and calls a 32-bit MAC (a network adapter
+ *           driver) and the stack share: struct mac32 (one per card),
+ *           struct mac32_ops (the MAC's calls), struct mac32_svc (the
+ *           stack's calls and the driver-shell services), the
+ *           registration IOCtl and the two functions a MAC exports to
+ *           the template header mac32hdr.asm. Compile-time checks fix
+ *           every offset.
+ * Exports : none (declarations)
+ *
+ * ========================================================================
+ *
+ *   This file is part of the os2tcpip project, a rebuild of the OS/2
+ *   MPTN components with Open Watcom v2 (>29 Nov2026 snapshot),
+ *   JWasm and JWlink. MAC32 is the project's own interface; this header and mac32hdr.asm are 0BSD so that a MAC under any
+ *   licence can use them.
+ *
+ * ========================================================================
+ *
+ * Written with AI assistance (Claude Opus 5.5 by Anthropic) under the
+ * direction and review of the maintainer. Built with Open Watcom 2.0 on
+ * Linux, Windows XP and OS/2. Corrections are welcome.
+ *
+ * ========================================================================
+ *
+ * Notes:
+ *
+ *   Conventions
+ *   - Ring 0, 32-bit flat code. Every call through these tables, and the
+ *     two functions a MAC exports, is __cdecl (MAC32_CALL): arguments on
+ *     the stack, the caller removes them, the result in EAX; EBX, ESI,
+ *     EDI, EBP preserved; DS = ES = SS = flat on entry.
+ *   - All pointers are flat. Code and data any call can reach are
+ *     resident (a physical device driver's objects are).
+ *   - KEE stays available to the MAC (KernBlock, KernSelToFlat,
+ *     KernCopyIn, spinlocks, ...). struct mac32_svc offers what KEE has
+ *     no 32-bit form of (interrupts, the timer, context hooks), PCI and
+ *     the stack's own calls.
+ *
+ *   The life of a MAC
+ *   1. INIT (ring 3): the template header opens \DEV\MAC32$ (our
+ *      PROTMAN) and sends MAC32_IOC_REGISTER with the flat address of
+ *      the MAC's mac32_card. The MAC has filled size, version, name and
+ *      ops statically. PROTMAN checks them, sets svc and stack, and
+ *      keeps the module's PROTOCOL.INI section for svc->ini_get. Without
+ *      MAC32$, or when it refuses, INIT fails and the MAC is unloaded.
+ *   2. INITCOMPLETE (ring 0): the template calls mac32_init(m, args):
+ *      the MAC finds and sets up its card with svc (pci_find, mmio_map,
+ *      dma_alloc, irq_attach) and fills perm_addr, cur_addr, max_frame
+ *      and media. A result other than 0 makes the template call
+ *      svc->unregister(m).
+ *   3. Bind: when AFINETK binds the module (PROTOCOL.INI BINDINGS, as for
+ *      NDIS 2), the stack calls ops->open, then transmit, set_rx_mode,
+ *      ... ; the MAC calls rx_get / rx_put / rx_deliver and link.
+ *   4. Every other request packet (OPEN, CLOSE, IOCTL, SHUTDOWN, ...)
+ *      goes to mac32_strategy(m, rp) with a flat rp.
+ *
+ *   Interrupts
+ *   - Keep the handler short: acknowledge the card, stop it from
+ *     interrupting (its interrupt mask), arm a defer (svc->defer) that
+ *     does the work and lets the card interrupt again, and return.
+ *     PROTMAN sends the EOI after the handler; the kernel's EOI runs
+ *     with interrupts on, so a card that still interrupts nests one
+ *     more interrupt per event on the same ring-0 stack (8 KB:
+ *     TRAP 0008 when VTNET did its receive work and tx_ready in
+ *     the handler, and also when it did none but kept interrupting).
+ *
+ *   Two CPUs
+ *   - Interrupts off (cli) keeps out only this CPU's interrupt. The
+ *     handler, a defer, transmit (any CPU) and poll can run at the same
+ *     time on two CPUs: guard the card's rings and the MAC's shared
+ *     state with a KEE spinlock taken with interrupts off, and call the
+ *     stack (rx_*, tx_ready, link) with the lock released. One defer
+ *     function runs on one CPU at a time only if the MAC makes it so.
+ *   - Call the stack (rx_*, tx_ready, link, get_filter, get_mclist) at
+ *     task time only: from a defer, from poll or inside an op, never
+ *     from the interrupt handler or the timer function. The stack's
+ *     queues are guarded by interrupts off and the kernel's 16-bit
+ *     driver lock, and that lock does nothing at interrupt time: the
+ *     other CPU can be in the same queue. (That lock does not guard
+ *     the MAC: its handler and timer run without it.)
+ *
+ *   Receive
+ *   - rx_get gives a buffer of at least max_frame bytes (the stack's
+ *     mbuf cluster) and a handle; the MAC copies the frame in and calls
+ *     rx_put( m, h, len ), or rx_free( m, h ) if it drops it. rx_deliver
+ *     hands the queued frames to the stack: call it after each batch
+ *     (16 frames or so), and bound a pass: a flood can keep the ring
+ *     filled for ever.
+ *   - A frame is Ethernet: 14-byte header, no CRC. Wifi MACs give their
+ *     frames in the same form.
+ *
+ *   Transmit
+ *   - ops->transmit( m, frame, len ) gets one whole frame (header, no
+ *     CRC). 0: taken (copied or queued; the stack may reuse the buffer
+ *     at once). MAC32_BUSY: no room; the MAC calls svc->tx_ready when
+ *     there is room again. MAC32_NOLINK: dropped, no link.
+ *   - It can be called on any CPU, also from inside svc->rx_deliver.
+ *     It must not block. A MAC that finds its own lock
+ *     taken by the same CPU returns MAC32_BUSY.
+ *
+ *   Counters
+ *   - The MAC adds to m->stats; the stack only reads them (NETSTAT,
+ *     SYSCTL). They are 64 bits; a read can be torn while the MAC adds,
+ *     which a counter can live with.
+ *
+ *   Versions
+ *   - version is MAC32_VERSION (major in the high byte). A newer minor
+ *     version only appends: to the tables, to struct mac32 before
+ *     reserved runs out, to struct mac32_stats in its reserved part.
+ *     Each side checks the other's size and version before it uses a
+ *     field.
+ *
+ */
+
+#ifndef MAC32_H
+#define MAC32_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#if !defined( __386__ ) && !defined( __i386__ )
+#error mac32.h is for 32-bit code
+#endif
+
+#ifdef __WATCOMC__
+#define MAC32_CALL      __cdecl
+#else
+#define MAC32_CALL
+#endif
+
+#define MAC32_VERSION   0x0100          /* 1.0 */
+
+/* the registration IOCtl on \DEV\MAC32$ (template header, at INIT):
+   parameter = the flat address of struct mac32 (4 bytes), no data */
+#define MAC32_DEVICE    "\\DEV\\MAC32$"
+#define MAC32_IOC_CAT   0x81
+#define MAC32_IOC_REGISTER 0x70
+
+/* transmit's results */
+#define MAC32_OK        0
+#define MAC32_NOLINK    ( -1 )
+#define MAC32_BUSY      ( -2 )
+
+/* media */
+#define MAC32_MEDIA_ETHER 1
+#define MAC32_MEDIA_WIFI  2
+
+/* get_filter */
+#define MAC32_F_DIRECTED  0x01
+#define MAC32_F_BROADCAST 0x02
+#define MAC32_F_MULTICAST 0x04          /* the list of get_mclist */
+#define MAC32_F_ALLMULTI  0x08
+#define MAC32_F_PROMISC   0x10
+
+/* how many defer functions a card can have */
+#define MAC32_MAXDEFER  4
+
+#pragma pack( push, 4 )
+
+struct mac32;
+
+/**************************************************************************
+ * struct mac32_ops - the MAC's calls (set by the MAC, read by the stack)
+ *   open             start the card: rings, receive on, interrupts on;
+ *                    0 or -1. Once open, the MAC calls svc->link.
+ *   close            stop it
+ *   reset            reset after an error (NULL: not offered)
+ *   transmit         one frame (see Notes): MAC32_OK, _BUSY, _NOLINK
+ *   set_rx_mode      the filter or multicast list changed: read them
+ *                    with svc->get_filter, svc->get_mclist (NULL: wifi)
+ *   set_station_addr use this address; 0 or -1 (NULL: not offered)
+ *   poll             optional (NULL): called about once a second at task
+ *                    time: check the link and counters
+ **************************************************************************/
+struct mac32_ops {
+    int         ( MAC32_CALL *open )( struct mac32 *m );
+    void        ( MAC32_CALL *close )( struct mac32 *m );
+    void        ( MAC32_CALL *reset )( struct mac32 *m );
+    int         ( MAC32_CALL *transmit )( struct mac32 *m, const void *frame, unsigned len );
+    void        ( MAC32_CALL *set_rx_mode )( struct mac32 *m );
+    int         ( MAC32_CALL *set_station_addr )( struct mac32 *m, const uint8_t addr[6] );
+    void        ( MAC32_CALL *poll )( struct mac32 *m );
+};
+
+/**************************************************************************
+ * struct mac32_svc - the stack's calls and the driver-shell services (set
+ * by the stack at registration)
+ *
+ *   The stack
+ *   rx_get       a receive buffer (flat, max_frame bytes or more) and its
+ *                handle in *h; NULL: none free (drop, count rx_nobuf)
+ *   rx_put       a frame of len bytes is in buffer h: queued
+ *   rx_free      buffer h is not used after all
+ *   rx_deliver   hand the queued frames to the stack
+ *   tx_ready     room to send again after MAC32_BUSY
+ *   link         link up (1) or down (0) and its speed in bit/s; on each
+ *                change and once after open. Wifi: up = associated (and
+ *                keyed)
+ *   get_filter   MAC32_F_* the stack wants
+ *   get_mclist   the multicast list into out[max]; returns the count, a
+ *                count over max meaning "accept all multicast"
+ *   ini_get      a keyword of the module's PROTOCOL.INI section, as
+ *                written there (no quotes) into val[len]; its length, or
+ *                -1 when absent
+ *   log          a line in the stack's log; printf subset: %s %c %d %u %x
+ *                %X %p, flags 0 and -, a width, l and ll
+ *   unregister   the template's, when mac32_init fails; the module is
+ *                not offered to the stack. Its IRQ, timer and defers are
+ *                given up; dma_free and mmio_unmap are the MAC's own
+ *
+ *   The driver shell (task time unless noted; 0 = done, -1 = failed)
+ *   pci_find     the index-th (from 0) device vendor:device; *loc = bus
+ *                << 8 | device << 3 | function
+ *   pci_read     config register reg, size 1, 2 or 4, into *val
+ *   pci_write    the same, writing val
+ *   irq_attach   handler( m ) on interrupt level irq, shared: it returns
+ *                1 when the interrupt was its card's. Our code sends the
+ *                EOI. One per card. From it: defer, log and KEE spinlocks,
+ *                not the stack's calls above (rx_*, tx_ready, link,
+ *                get_*): those are for task time (a defer, poll, or
+ *                inside an op). At interrupt time nothing keeps the
+ *                other CPU out of the stack's queues
+ *   irq_detach   undo irq_attach
+ *   defer_add    fn( m ) to run at task time on a flat stack (a context
+ *                hook); *id for defer. Up to MAC32_MAXDEFER per card.
+ *   defer        run defer id soon; any time, interrupt time too. Armed
+ *                again before it ran, it runs once.
+ *   timer        fn( m ) every ms milliseconds (in steps of the 32 ms
+ *                system tick), at interrupt time; ms 0 stops it. One per
+ *                card.
+ *   dma_alloc    size bytes of resident, physically contiguous memory
+ *                under 4 GB (flags 0); its physical address in *phys;
+ *                NULL: none
+ *   dma_free     give it back
+ *   mmio_map     map size bytes of registers at phys; the flat address,
+ *                or NULL
+ *   mmio_unmap   undo mmio_map
+ **************************************************************************/
+struct mac32_svc {
+    uint32_t    size;                   /* sizeof( struct mac32_svc ) */
+    uint32_t    version;                /* MAC32_VERSION */
+
+    void *      ( MAC32_CALL *rx_get )( struct mac32 *m, void **h );
+    void        ( MAC32_CALL *rx_put )( struct mac32 *m, void *h, unsigned len );
+    void        ( MAC32_CALL *rx_free )( struct mac32 *m, void *h );
+    void        ( MAC32_CALL *rx_deliver )( struct mac32 *m );
+    void        ( MAC32_CALL *tx_ready )( struct mac32 *m );
+    void        ( MAC32_CALL *link )( struct mac32 *m, int up, uint64_t bps );
+    unsigned    ( MAC32_CALL *get_filter )( struct mac32 *m );
+    unsigned    ( MAC32_CALL *get_mclist )( struct mac32 *m, uint8_t ( *out )[6], unsigned max );
+    int         ( MAC32_CALL *ini_get )( struct mac32 *m, const char *key, char *val, unsigned len );
+    void        ( MAC32_CALL *log )( struct mac32 *m, const char *fmt, ... );
+    void        ( MAC32_CALL *unregister )( struct mac32 *m );
+
+    int         ( MAC32_CALL *pci_find )( struct mac32 *m, unsigned vendor, unsigned device,
+                                          unsigned index, uint32_t *loc );
+    int         ( MAC32_CALL *pci_read )( struct mac32 *m, uint32_t loc, unsigned reg,
+                                          unsigned size, uint32_t *val );
+    int         ( MAC32_CALL *pci_write )( struct mac32 *m, uint32_t loc, unsigned reg,
+                                           unsigned size, uint32_t val );
+    int         ( MAC32_CALL *irq_attach )( struct mac32 *m, unsigned irq,
+                                            int ( MAC32_CALL *handler )( struct mac32 *m ) );
+    void        ( MAC32_CALL *irq_detach )( struct mac32 *m );
+    int         ( MAC32_CALL *defer_add )( struct mac32 *m,
+                                           void ( MAC32_CALL *fn )( struct mac32 *m ), unsigned *id );
+    void        ( MAC32_CALL *defer )( struct mac32 *m, unsigned id );
+    int         ( MAC32_CALL *timer )( struct mac32 *m, unsigned ms,
+                                       void ( MAC32_CALL *fn )( struct mac32 *m ) );
+    void *      ( MAC32_CALL *dma_alloc )( struct mac32 *m, unsigned size, unsigned flags,
+                                           uint32_t *phys );
+    void        ( MAC32_CALL *dma_free )( struct mac32 *m, void *p, unsigned size );
+    void *      ( MAC32_CALL *mmio_map )( struct mac32 *m, uint32_t phys, unsigned size );
+    void        ( MAC32_CALL *mmio_unmap )( struct mac32 *m, void *p, unsigned size );
+};
+
+/**************************************************************************
+ * struct mac32_stats - the counters (the MAC adds, the stack reads)
+ **************************************************************************/
+struct mac32_stats {
+    uint64_t    rx_frames;              /* frames given to the stack */
+    uint64_t    rx_bytes;
+    uint64_t    rx_mcast;
+    uint64_t    rx_bcast;
+    uint64_t    rx_crc_err;
+    uint64_t    rx_nobuf;               /* dropped: rx_get gave NULL */
+    uint64_t    rx_err;                 /* other receive errors */
+    uint64_t    tx_frames;
+    uint64_t    tx_bytes;
+    uint64_t    tx_mcast;
+    uint64_t    tx_bcast;
+    uint64_t    tx_err;
+    uint64_t    reserved[4];            /* 0 */
+};
+
+/**************************************************************************
+ * struct mac32 - one card
+ *   size, version  sizeof( struct mac32 ) and MAC32_VERSION (MAC)
+ *   name           the module name, as DRIVERNAME in PROTOCOL.INI (MAC)
+ *   ops            its calls (MAC)
+ *   perm_addr      the card's own address (MAC, at mac32_init)
+ *   cur_addr       the address in use: perm_addr or NETADDRESS (MAC, at
+ *                  mac32_init; set_station_addr changes it)
+ *   max_frame      the largest frame without CRC: 1514 (MAC)
+ *   caps           capabilities, 0 in version 1.0 (MAC)
+ *   media          MAC32_MEDIA_* (MAC)
+ *   svc            the stack's calls (stack, at registration)
+ *   stack          the stack's own; the MAC leaves it alone
+ *   priv           the MAC's own
+ *   reserved       0
+ *   stats          the counters
+ **************************************************************************/
+struct mac32 {
+    uint32_t    size;
+    uint32_t    version;
+    char        name[16];
+    const struct mac32_ops *ops;
+    uint8_t     perm_addr[6];
+    uint8_t     cur_addr[6];
+    uint32_t    max_frame;
+    uint32_t    caps;
+    uint32_t    media;
+    const struct mac32_svc *svc;
+    void        *stack;
+    void        *priv;
+    uint32_t    reserved[8];
+    struct mac32_stats stats;
+};
+
+#pragma pack( pop )
+
+/* fixed layout: a change fails the compile */
+#define MAC32_ASSERT( name, cond ) typedef char mac32_assert_##name[( cond ) ? 1 : -1]
+MAC32_ASSERT( ops_size, sizeof( struct mac32_ops ) == 28 );
+MAC32_ASSERT( svc_size, sizeof( struct mac32_svc ) == 100 );
+MAC32_ASSERT( svc_pci, offsetof( struct mac32_svc, pci_find ) == 52 );
+MAC32_ASSERT( stats_size, sizeof( struct mac32_stats ) == 128 );
+MAC32_ASSERT( card_ops, offsetof( struct mac32, ops ) == 24 );
+MAC32_ASSERT( card_addr, offsetof( struct mac32, perm_addr ) == 28 );
+MAC32_ASSERT( card_svc, offsetof( struct mac32, svc ) == 52 );
+MAC32_ASSERT( card_stats, offsetof( struct mac32, stats ) == 96 );
+MAC32_ASSERT( card_size, sizeof( struct mac32 ) == 224 );
+
+/**************************************************************************
+ * What a MAC exports (mac32hdr.asm calls them)
+ *   mac32_card      its struct mac32, with size, version, name and ops set
+ *                   statically
+ *   mac32_init      at INITCOMPLETE, ring 0, m->svc set: find and set up
+ *                   the card; args = the DEVICE= line after the file name;
+ *                   0 = ready, else the module stays loaded but unused
+ *   mac32_strategy  every other request packet (rp flat); returns the
+ *                   status word for it (0x0100 done, 0x8103 unknown
+ *                   command, ...). Only called once mac32_init returned 0:
+ *                   before, the template answers 0x810C.
+ **************************************************************************/
+/* MAC32_CALL on the variable gives it the name _mac32_card (Open Watcom),
+   which mac32hdr.asm refers to */
+extern struct mac32 MAC32_CALL mac32_card;
+int      MAC32_CALL mac32_init( struct mac32 *m, const char *args );
+unsigned MAC32_CALL mac32_strategy( struct mac32 *m, void *rp );
+
+#endif

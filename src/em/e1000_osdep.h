@@ -54,7 +54,7 @@ void   os_memcpy(void *d, const void *s, unsigned long n);
 
 /* ---- delays (os2/time.c) --------------------------------------------------------------------------------------------
  * usec_delay always spins. msec_delay sleeps while g_can_sleep is set (bring-up, on a thread of its own at task time)
- * and spins otherwise (context hook). */
+ * and spins otherwise (the defer). */
 void   os_udelay(ULONG us);
 void   os_mdelay(ULONG ms);
 #define usec_delay(x)      os_udelay(x)

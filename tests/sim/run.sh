@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Run src/E1000EM.OS2 against QEMU's emulated adapters. Needs nasm, gcc -m32, qemu-system-i386, python3.
+# Run src/E1KEM32.OS2 against QEMU's emulated adapters. Needs nasm, gcc -m32, qemu-system-i386, python3.
 #   sh tests/sim/run.sh [device ...]      default: all of the cases below
 #   e1000 (82540EM) e1000-82544gc e1000-82545em e1000e (82574L)   the full test
 #   none    no adapter            poll   PROTOCOL.INI IRQ = 5: no interrupt ever arrives
 #   second  two adapters, ADAPTER = 2 and NETADDRESS
 cd "$(dirname "$0")" || exit 1
-T=${TMPDIR:-/tmp}/e1000em-sim; mkdir -p "$T"
+T=${TMPDIR:-/tmp}/e1kem32-sim; mkdir -p "$T"
 nasm -f elf32 low.asm -o "$T/low.o" &&
 gcc -m32 -O1 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -mno-sse -mno-mmx -fno-asynchronous-unwind-tables \
     -Wall -Wno-main -Wno-misleading-indentation -c sim.c -o "$T/sim.o" &&
@@ -27,7 +27,7 @@ for dev; do
    [ $dev = none ] || d="-netdev socket,id=n0,udp=127.0.0.1:5561,localaddr=127.0.0.1:5562 $d"
    python3 -I peer.py 5561 5562 5563 & peer=$!
    timeout 300 qemu-system-i386 -M $m -m 128 -display none -no-reboot -kernel "$T/sim.elf" -append "$a" \
-      -initrd "../../src/E1000EM.OS2,$ini" -debugcon "file:$T/$dev.log" -serial "file:$T/$dev.com1" \
+      -initrd "../../src/E1KEM32.OS2,$ini" -debugcon "file:$T/$dev.log" -serial "file:$T/$dev.com1" \
       -device isa-debug-exit,iobase=0xf4,iosize=1 -qmp tcp:127.0.0.1:5563,server=on,wait=off $d $QEMU_EXTRA 2>"$T/$dev.err"
    kill $peer; wait $peer 2>/dev/null
    if grep -q "SIM: ALL PASSED" "$T/$dev.log"; then echo "$dev: passed ($(grep -c '^  ok' "$T/$dev.log") checks)"

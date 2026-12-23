@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# wlink directives for E1KEM32.OS2, a MAC32 driver (LX physical device driver).
+#   Object 1, 2: 16-bit data and code, all of it from mac32hdr.asm (the MAC32 template), which MUST be first
+#   Object 3, 4: 32-bit code and data. begin32 and end32 mark them: second and last
+format os2 lx physdevice
+name E1KEM32.OS2
+option quiet,map=E1KEM32.map,caseexact,nodefaultlibs,nofarcalls,mixed1632,int,alignment=16
+option modname='E1KEM32'
+option description '@#E1KEM32-OS2:0.2.0#@##1## 24 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet MAC32 driver for OS2TCPIP'
+import KEE_40                  KEE.40
+import KEE_41                  KEE.41
+import DOSOPEN                 DOSCALLS.70
+import DOSCLOSE                DOSCALLS.59
+import DOSWRITE                DOSCALLS.138
+import DOSDEVIOCTL             DOSCALLS.53
+import DosFlatDS               DOSCALLS.370
+import KernAllocSpinLock       KEE.10
+import KernAcquireSpinLock     KEE.12
+import KernReleaseSpinLock     KEE.13
+import KernBlock               KEE.30
+import KernWakeup              KEE.31
+import KernVMLock              KEE.62
+import _KernSISData            KEE.90
+file obj/mac32hdr.obj
+file obj/begin32.obj
+file obj/mac32.obj
+file obj/shell.obj
+file obj/time.obj
+file obj/dbg.obj
+file obj/rt64.obj
+file obj/em_main.obj
+file obj/em_osdep.obj
+file obj/em_ids.obj
+file obj/e1000_api.obj
+file obj/e1000_mac.obj
+file obj/e1000_nvm.obj
+file obj/e1000_phy.obj
+file obj/e1000_manage.obj
+file obj/e1000_82540.obj
+file obj/e1000_82541.obj
+file obj/e1000_82542.obj
+file obj/e1000_82543.obj
+file obj/e1000_82571.obj
+file obj/e1000_80003es2lan.obj
+file obj/e1000_ich8lan.obj
+file obj/end32.obj

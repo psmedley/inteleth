@@ -8,13 +8,15 @@
  * licence text is in src/e1000/LICENSE.
  *
  *   lem class: 82542 .. 82547 (PCI, PCI-X, CSA), legacy receive descriptors, INTx only
- *   em class:  82571 .. 82583, 80003ES2LAN, ICH8 .. PCH I219 (PCIe), extended receive descriptors, MSI or INTx
+ *   em class:  82571 .. 82583, 80003ES2LAN, ICH8 .. PCH I219 (PCIe), extended receive descriptors, INTx
  *
  * Who runs where:
- *   hw_up          task time (CMD_INITCOMPLETE), before interrupts, timer and hook exist
- *   hw_service     context hook, one at a time (g_svc_lock in os2/pci.c): receive, link, filters, resets
- *   hw_irq         interrupt time: read ICR, mask, leave a note. Serialised against hw_unmask by g_int_lock
- *   hw_tx_*        any time, any CPU: under g_tx_lock with interrupts off
+ *   hw_up          task time (CMD_INITCOMPLETE), before interrupt, timer and defer exist
+ *   hw_service     the defer (task time), one at a time (os2/mac32.c): receive, link, filters, resets
+ *   hw_irq         interrupt time: read ICR, mask, leave a note
+ *   hw_tx_*        any CPU, from the stack
+ * The interrupt mask and the transmit ring are guarded by the card's lock (card_lock). The receive ring and everything that
+ * talks to the PHY or the EEPROM belong to hw_service and are not: that code takes milliseconds.
  */
 #include "e1000_api.h"
 #include "e1000_82571.h"
@@ -43,15 +45,16 @@ static ULONG  g_resets, g_link_changes;
 
 /* interrupt */
 #define IMS_WANTED (E1000_IMS_RXT0 | E1000_IMS_RXDMT0 | E1000_IMS_RXSEQ | E1000_IMS_LSC | E1000_IMS_RXO)
-static USHORT g_int_lock;
 static volatile UCHAR g_int_off = 1;            /* masked: waiting for hw_unmask */
+static ULONG  g_ims;                            /* causes enabled at the last unmask */
 static ULONG  g_last_icr, g_rxo;
 
 /* transmit: buffer i belongs to descriptor i */
 static struct e1000_tx_desc *g_txd;
 static ULONG  g_txd_phys;
-static USHORT g_tx_n, g_tx_next, g_tx_clean, g_tx_lock;
+static USHORT g_tx_n, g_tx_next, g_tx_clean;
 static volatile UCHAR g_tx_on;
+static volatile UCHAR g_tx_want;                /* the stack got BUSY and waits for tx_ready */
 static ULONG  g_tx_t;                           /* ms: last progress */
 static USHORT g_tx_off;                         /* 82544 on PCI-X: offset of the frame in its buffer */
 static ULONG  g_tx_wdog;
@@ -62,10 +65,11 @@ static ULONG  g_fifo_resets, g_fifo_stalls;
 static union e1000_rx_desc_extended *g_rxd;
 static ULONG  g_rxd_phys;
 static USHORT g_rx_n, g_rx_next;
-static USHORT g_rx_h[RX_RING_MAX];
 static ULONG  g_rx_err, g_rx_long;
 
 /* ---- identity ----------------------------------------------------------------------------------------------------- */
+USHORT hw_id(USHORT i) { return em_ids[i].dev; }
+
 const char *hw_match(USHORT ven, USHORT dev)
 {
    const struct em_id *p;
@@ -316,10 +320,11 @@ static void init_tx(struct e1000_hw *hw)
 }
 
 /* ---- receive unit -------------------------------------------------------------------------------------------------- */
-/* A lem-class (legacy) descriptor is the same size: address first, status in byte 12 */
+/* Buffer i belongs to descriptor i: a frame is copied out of it into the stack's buffer.
+ * A lem-class (legacy) descriptor is the same size: address first, status in byte 12 */
 static void rx_post(USHORT i)
 {
-   g_rxd[i].read.buffer_addr = (u64)ndis_rx_phys(g_rx_h[i]);
+   g_rxd[i].read.buffer_addr = (u64)(g_rxblk[i / BUFS_PERBLK].phys + (ULONG)(i % BUFS_PERBLK) * BUFSZ);
    g_rxd[i].read.reserved    = 0;                       /* clears DD in either format */
 }
 
@@ -353,7 +358,7 @@ static void init_rx(struct e1000_hw *hw)
       }
       E1000_WRITE_REG(hw, E1000_RFCTL, v);
    }
-   if (hw->mac.type >= e1000_82543) {                   /* no checksum offload: NDIS 2 has no way to use it */
+   if (hw->mac.type >= e1000_82543) {                   /* no checksum offload: MAC32 1.0 has no way to use it */
       v = E1000_READ_REG(hw, E1000_RXCSUM);
       E1000_WRITE_REG(hw, E1000_RXCSUM, v & ~(E1000_RXCSUM_IPOFL | E1000_RXCSUM_TUOFL));
    }
@@ -379,7 +384,7 @@ static void init_rx(struct e1000_hw *hw)
 }
 
 /* ---- receive filter and station address ------------------------------------------------------------------------------ */
-static u8 g_mta[32 * 6];
+static u8 g_mta[MC_MAX * 6];
 
 static void set_filter(struct e1000_hw *hw)
 {
@@ -393,12 +398,14 @@ static void set_filter(struct e1000_hw *hw)
       E1000_WRITE_REG(hw, E1000_RCTL, E1000_READ_REG(hw, E1000_RCTL) | E1000_RCTL_RST);
       msec_delay(5);
    }
-   n = ndis_mc_list(g_mta);
+   n = stk_mc_list(g_mta);
    e1000_update_mc_addr_list(hw, g_mta, n);
    old_rctl = E1000_READ_REG(hw, E1000_RCTL);
    rctl     = old_rctl & ~(E1000_RCTL_UPE | E1000_RCTL_MPE | E1000_RCTL_SBP);
    if (g_want_promisc)
       rctl |= E1000_RCTL_UPE | E1000_RCTL_MPE;
+   else if (g_want_allmulti)
+      rctl |= E1000_RCTL_MPE;
    if (rctl != old_rctl)                                /* a multicast change alone does not disturb the receiver */
       E1000_WRITE_REG(hw, E1000_RCTL, rctl);
    if (old) {
@@ -483,16 +490,15 @@ static void link_check(struct e1000_hw *hw, int lsc)
       g_link_up    = 1;
       g_link_changes++;
       g_tx_t = dd_ms();
-      ndis_set_speed((ULONG)speed * 1000000UL);
       g_tx_on = 1;
    } else if (!up && g_link_up) {
-      USHORT fl = hw_tx_lock();
+      ULONG  fl = card_lock();
       int    pending;
 
       g_tx_on = 0;
       tx_reap();                                        /* finished ones are otherwise only collected by the next transmit */
       pending = (g_tx_clean != g_tx_next);
-      hw_tx_unlock(fl);
+      card_unlock(fl);
       g_link_up    = 0;
       g_link_speed = 0;
       g_link_changes++;
@@ -537,25 +543,7 @@ static void smartspeed(struct e1000_hw *hw)
       e1000_write_phy_reg(hw, PHY_CONTROL, (u16)(r | MII_CR_AUTO_NEG_EN | MII_CR_RESTART_AUTO_NEG));
 }
 
-/* ---- transmit path: g_tx_lock held, interrupts off ------------------------------------------------------------------------ */
-/* Bit 15 of the returned flags (always 0 in EFLAGS) says this CPU held the lock already, which can only be a transmit that
- * interrupted a transmit: the caller must back off. rt_lock_acquire detects it by the owner id, one per CPU. */
-USHORT hw_tx_lock(void)
-{
-   USHORT fl = (USHORT)(rt_irq_save() & 0x7FFF);
-
-   if (rt_lock_acquire(&g_tx_lock, (USHORT)(rt_cpu_id() + 1)))
-      fl |= HW_TX_REENTRY;
-   return fl;
-}
-
-void hw_tx_unlock(USHORT fl)
-{
-   if (!(fl & HW_TX_REENTRY))
-      rt_lock_release(&g_tx_lock);
-   rt_irq_restore(fl);
-}
-
+/* ---- transmit path: the card's lock held ------------------------------------------------------------------------------ */
 static void tx_reap(void)
 {
    int moved = 0;
@@ -648,14 +636,45 @@ void hw_tx_commit(USHORT len)
    E1000_WRITE_REG(&g_hw, E1000_TDT(0), g_tx_next);     /* x86 stores are not reordered: the descriptor is visible first */
 }
 
-/* ---- receive path: under the service lock ---------------------------------------------------------------------------------- */
-static void rx_service(struct e1000_hw *hw)
+/* No room: ask for the transmit interrupt. Every descriptor reports, so ICR has TXDW set by the time it is enabled and the
+ * defer runs at once; it keeps the interrupt enabled until a quarter of the ring is free. Without a BUSY it stays off. */
+void hw_tx_want_room(void)
 {
-   USHORT n, done = 0, len, h, spare;
+   g_tx_want = 1;
+   if (g_hw_ready && !g_int_off) {
+      g_ims |= E1000_IMS_TXDW;
+      E1000_WRITE_REG(&g_hw, E1000_IMS, E1000_IMS_TXDW);
+   }
+}
+
+int hw_tx_waiting(void) { return g_tx_want; }
+
+int hw_tx_room(void)
+{
+   USHORT used;
+
+   if (!g_tx_want)
+      return 0;
+   if (g_tx_on) {
+      tx_reap();
+      used = (USHORT)(g_tx_next >= g_tx_clean ? g_tx_next - g_tx_clean : g_tx_next + g_tx_n - g_tx_clean);
+      if (g_tx_n - 1 - used < g_tx_n / 4)
+         return 0;
+   }                                                    /* no link: let the stack send and be told so */
+   g_tx_want = 0;
+   return 1;
+}
+
+/* ---- receive path: the defer ------------------------------------------------------------------------------------------------ */
+/* At most one ring of frames: the adapter fills the buffers given back meanwhile, and a flood would never let the pass end.
+ * Returns 1 when it stopped for that reason. */
+static int rx_service(struct e1000_hw *hw)
+{
+   USHORT n, done = 0, len;
    int    em = EM_CLASS(hw), err;
    u32    st;
 
-   for (n = 0; n < g_rx_n; n++) {
+   for (n = 0; n < RX_RING_MAX; n++) {
       volatile union e1000_rx_desc_extended *d = &g_rxd[g_rx_next];
 
       if (em) {
@@ -675,37 +694,36 @@ static void rx_service(struct e1000_hw *hw)
          if (hw->mac.type == e1000_82542)
             len = (USHORT)(len > 4 ? len - 4 : 0);      /* cannot strip the CRC */
       }
-      h = g_rx_h[g_rx_next];
       if (err)
          g_rx_err++;
       else if (!(st & E1000_RXD_STAT_EOP) || len > 1514 || len < 14)
-         g_rx_long++;                                   /* longer than NDIS 2 can take (a VLAN tag, or jumbo) */
-      else if (ndis_rx_get(&spare))
-         ndis_rx_nobuf();                               /* the protocol holds everything: drop, reuse the buffer */
-      else {
-         g_rx_h[g_rx_next] = spare;
-         ndis_rx_put(h, len);
-      }
+         g_rx_long++;                                   /* longer than MAC32 1.0 can take (a VLAN tag, or jumbo) */
+      else
+         stk_rx(g_rxblk[g_rx_next / BUFS_PERBLK].va + (ULONG)(g_rx_next % BUFS_PERBLK) * BUFSZ, len);
       rx_post(g_rx_next);
-      if (++done == 32) {                               /* give buffers back in batches */
+      if (++done == RX_BATCH) {                         /* buffers back to the adapter first, then up */
          done = 0;
          E1000_WRITE_REG(hw, E1000_RDT(0), g_rx_next);
+         stk_deliver();
       }
       if (++g_rx_next == g_rx_n)
          g_rx_next = 0;
    }
-   if (done)
+   if (done) {
       E1000_WRITE_REG(hw, E1000_RDT(0), g_rx_next ? g_rx_next - 1 : g_rx_n - 1);
+      stk_deliver();
+   }
+   return n == RX_RING_MAX;
 }
 
 /* ---- once a second ----------------------------------------------------------------------------------------------------------- */
 static void housekeeping(struct e1000_hw *hw)
 {
-   USHORT fl;
+   ULONG  fl;
    ULONG  crc, miss, rxe;
    int    hung = 0;
 
-   fl = hw_tx_lock();
+   fl = card_lock();
    if (g_tx_on) {
       tx_reap();
       if (g_tx_clean != g_tx_next && dd_ms() - g_tx_t > 5000UL) {
@@ -717,7 +735,7 @@ static void housekeeping(struct e1000_hw *hw)
          }
       }
    }
-   hw_tx_unlock(fl);
+   card_unlock(fl);
    if (hung)
       hw_request_reset("transmit watchdog");
 
@@ -726,7 +744,7 @@ static void housekeeping(struct e1000_hw *hw)
    rxe   = 0;
    if (hw->mac.type >= e1000_82543)
       rxe = E1000_READ_REG(hw, E1000_RXERRC) + E1000_READ_REG(hw, E1000_ALGNERRC);
-   ndis_rx_err(crc, rxe, miss);
+   stk_rx_err(crc, rxe, miss);
 
    if (hw->mac.type == e1000_82574) {                   /* PHY hang: receive error and idle error counters saturated twice */
       if (e1000_check_phy_82574(hw)) {
@@ -745,23 +763,21 @@ static void housekeeping(struct e1000_hw *hw)
 
 static void int_mask_all(struct e1000_hw *hw)
 {
-   USHORT fl = rt_irq_save();
+   ULONG fl = card_lock();
 
-   rt_lock_acquire(&g_int_lock, (USHORT)(rt_cpu_id() + 1));
    g_int_off = 1;
    E1000_WRITE_REG(hw, E1000_IMC, 0xffffffff);
    E1000_WRITE_FLUSH(hw);
-   rt_lock_release(&g_int_lock);
-   rt_irq_restore(fl);
+   card_unlock(fl);
 }
 
 static void do_reset(struct e1000_hw *hw)
 {
-   USHORT fl;
+   ULONG fl;
 
-   fl = hw_tx_lock();
+   fl = card_lock();
    g_tx_on = 0;
-   hw_tx_unlock(fl);
+   card_unlock(fl);
    int_mask_all(hw);
    g_link_up    = 0;
    g_link_speed = 0;
@@ -776,26 +792,28 @@ static void do_reset(struct e1000_hw *hw)
    g_n_link = 1;
 }
 
-void hw_service(void)
+int hw_service(void)
 {
    struct e1000_hw *hw = &g_hw;
    UCHAR tick, lsc;
+   int   more;
 
    if (!g_hw_ready)
-      return;
+      return 0;
    if (g_n_reset) {
       g_n_reset = 0;
       do_reset(hw);
       if (!g_hw_ready)
-         return;
+         return 0;
    }
-   rx_service(hw);
+   more = rx_service(hw);
    if (g_n_addr) {
       g_n_addr = 0;
       set_addr(hw);
    }
    if (g_n_filter) {
       g_n_filter = 0;
+      stk_filter_read();
       set_filter(hw);
    }
    tick = g_n_tick;
@@ -810,20 +828,20 @@ void hw_service(void)
       link_check(hw, lsc);
    if (tick)
       housekeeping(hw);
+   return more || g_n_reset;
 }
 
 /* ---- interrupt ------------------------------------------------------------------------------------------------------------------ */
 int hw_irq(void)
 {
    struct e1000_hw *hw = &g_hw;
-   USHORT fl;
+   ULONG  fl;
    u32    icr;
    int    ours = 0;
 
    if (!g_hw_ready)
       return 0;
-   fl = rt_irq_save();
-   rt_lock_acquire(&g_int_lock, (USHORT)(rt_cpu_id() + 1));
+   fl = card_lock();
    if (!g_int_off) {                                    /* while masked the line cannot be ours, and reading ICR loses causes */
       icr = E1000_READ_REG(hw, E1000_ICR);
       if (icr != 0 && icr != 0xffffffff) {
@@ -832,7 +850,7 @@ int hw_irq(void)
          if (icr & E1000_ICR_RXO)
             g_rxo++;
          /* from the 82571 on bit 31 says whether this function asserts the line */
-         if (EM_CLASS(hw) ? (icr & E1000_ICR_INT_ASSERTED) != 0 : (icr & IMS_WANTED) != 0) {
+         if (EM_CLASS(hw) ? (icr & E1000_ICR_INT_ASSERTED) != 0 : (icr & g_ims) != 0) {
             g_last_icr = icr;
             g_int_off  = 1;
             E1000_WRITE_REG(hw, E1000_IMC, 0xffffffff);
@@ -841,24 +859,19 @@ int hw_irq(void)
          }
       }
    }
-   rt_lock_release(&g_int_lock);
-   rt_irq_restore(fl);
+   card_unlock(fl);
    return ours;
 }
 
+/* The end of the defer, the card's lock held */
 void hw_unmask(void)
 {
-   USHORT fl;
-
    if (!g_hw_ready)
       return;
-   fl = rt_irq_save();
-   rt_lock_acquire(&g_int_lock, (USHORT)(rt_cpu_id() + 1));
    g_int_off = 0;
-   E1000_WRITE_REG(&g_hw, E1000_IMS, IMS_WANTED);
+   g_ims     = IMS_WANTED | (g_tx_want ? E1000_IMS_TXDW : 0);
+   E1000_WRITE_REG(&g_hw, E1000_IMS, g_ims);
    E1000_WRITE_FLUSH(&g_hw);
-   rt_lock_release(&g_int_lock);
-   rt_irq_restore(fl);
 }
 
 /* ---- requests from elsewhere ------------------------------------------------------------------------------------------------------- */
@@ -917,8 +930,7 @@ static int good_mac(const u8 *a)
 
 static int attach(struct e1000_hw *hw)
 {
-   USHORT i;
-   s32    rc;
+   s32 rc;
 
    g_hw_state = 1;
    if (!g_bar0) {
@@ -1034,7 +1046,7 @@ static int attach(struct e1000_hw *hw)
          UCHAR curr[6];
 
          rt_movmem(curr, g_mymac, 6);
-         ndis_set_mac(perm, curr);
+         stk_set_mac(perm, curr);
       }
    }
 
@@ -1044,13 +1056,7 @@ static int attach(struct e1000_hw *hw)
    g_txd_phys = g_rings.phys;
    g_rxd      = (union e1000_rx_desc_extended *)(g_rings.va + 4096);
    g_rxd_phys = g_rings.phys + 4096;
-   i = (USHORT)(g_nrxblk * RXP_PERBLK);                 /* leave buffers for the protocol to hold */
-   g_rx_n = (USHORT)(i >= 340 ? 256 : (i >= 180 ? 128 : (i >= 90 ? 64 : 16)));
-   for (i = 0; i < g_rx_n; i++)
-      if (ndis_rx_get(&g_rx_h[i])) {
-         dd_err("receive buffers", i);
-         return -1;
-      }
+   g_rx_n     = (USHORT)(g_nrxblk * BUFS_PERBLK);
 
    g_hw_state = 7;
    return em_start(hw);
@@ -1070,6 +1076,10 @@ int hw_up(void)
       if (g_os.mem && hw->back && hw->mac.type)
          release_hw_control(hw);
       pci_disable_dma();
+      if (g_os.flash && hw->mac.type < e1000_pch_spt)
+         phys_iounmap((void *)g_os.flash, pci_cfg_rd32(0x14) & 0xFFFFFFF0UL, 0x1000UL);
+      phys_iounmap((void *)g_os.mem, g_bar0, BAR0_LEN);
+      g_os.mem = g_os.flash = NULL;
       g_hw_failed = 1;
       return -1;
    }
@@ -1079,15 +1089,14 @@ int hw_up(void)
    (void)E1000_READ_REG(hw, E1000_ICR);
    hw->mac.get_link_status = true;
    if (hook_init()) {
-      dd_err("no context hook", 0);
+      dd_err("no defer", 0);
       pci_disable_dma();
       g_hw_failed = 1;
       return -1;
    }
    g_hw_state = 9;
-   if (irq_hook(EM_CLASS(hw)))
-      dd_err("interrupt not hooked, polling", g_pci_irq);
-   ndis_set_irq(g_pci_irq);
+   if (irq_hook())
+      dd_err("interrupt not attached, polling", g_pci_irq);
    if (timer_hook())
       dd_err("no timer", 0);
    g_hw_state = 10;
@@ -1100,13 +1109,13 @@ int hw_up(void)
 void hw_shutdown(void)
 {
    struct e1000_hw *hw = &g_hw;
-   USHORT fl;
+   ULONG fl;
 
    if (!g_hw_ready)
       return;
-   fl = hw_tx_lock();
+   fl = card_lock();
    g_tx_on = 0;
-   hw_tx_unlock(fl);
+   card_unlock(fl);
    int_mask_all(hw);
    g_hw_ready = 0;
    irq_unhook();

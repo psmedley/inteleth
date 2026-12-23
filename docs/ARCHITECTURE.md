@@ -1,47 +1,49 @@
 # Architecture
 
 ```
-  TCP/IP (16-bit NDIS 2.0.1 protocol)
-      | TransmitChain, ReceiveRelease, GeneralRequest     ^ ReceiveChain, IndicationComplete
-  os2/ndis16.asm   tables, 16-bit entry stubs             |
-  os2/rt32.asm     16 <-> 32 stack thunks, DevHlp         |
-  os2/ndis.c       buffer pool, filters, PROTOCOL.INI     |
+  AFINETK.SYS / PROTMAN.OS2 (OS2TCPIP, 32-bit)
+      | struct mac32_ops: open transmit set_rx_mode ...    ^ struct mac32_svc: rx_put rx_deliver tx_ready link, PCI, IRQ, DMA ...
+  mac32/mac32hdr.asm   device header, INIT, registration, 16 -> 32 thunk (the draft's template, unmodified)
+  os2/mac32.c          the ops, interrupt handler, defer, timer, filters, PROTOCOL.INI, status text
+  os2/shell.c          the card lock, PCI, memory and register mapping through svc, locking of the 32-bit objects
       | drv.h: hw_*
-  em/em_main.c     FreeBSD if_em.c / if_lem.c logic: reset, rings, link, interrupt, recovery
+  em/em_main.c         FreeBSD if_em.c / if_lem.c logic: reset, rings, link, interrupt, recovery
       | e1000_api.h
-  e1000/*.c        Intel shared code (MAC, PHY, NVM per family), unmodified
+  e1000/*.c            Intel shared code (MAC, PHY, NVM per family), unmodified
       | em/e1000_osdep.h: registers, delays, PCI configuration
 ```
 
-## Boot
+## Start
 
-INIT finds the adapters and allocates all memory. Without an adapter the driver refuses to load, before the Protocol Manager
-knows it; after registration it never fails to load, because PROTMAN$ keeps pointers into it. The adapter is started at
-`CMD_INITCOMPLETE`, before NETBIND, so its address is in the tables when protocols bind.
+The template registers `mac32_card` with `\DEV\MAC32$` at INIT and calls `mac32_init` at INITCOMPLETE. That finds the adapter, allocates
+memory and starts it, so the link is usually up when the stack calls `open`. Frames that arrive before are dropped. Without an adapter
+`mac32_init` gives everything back and fails, and the template unregisters the driver.
 
 ## Contexts and locks
 
-| Context | Does | Lock |
-|---|---|---|
-| INITCOMPLETE (task) | whole bring-up; the shared code's delays block | none needed |
-| interrupt | reads ICR, masks the adapter, EOI, arms the hook | `g_int_lock`, against the unmask on another CPU |
-| timer, 32 ms | once a second asks for housekeeping; polls while no interrupt has ever arrived | - |
-| context hook | receive, link, filters, address, resets, then indications | `g_svc_lock`: one pass at a time, a second CPU leaves a note |
-| TransmitChain (any) | copies the frame and starts it | `g_tx_lock`, interrupts off |
+| Context | Does |
+|---|---|
+| `mac32_init` (task) | whole bring-up; the shared code's delays block |
+| interrupt | reads ICR, masks the adapter, arms the defer, returns 1 |
+| timer, 32 ms | once a second asks for housekeeping; again for a send that waits for room; polls while no interrupt has ever arrived |
+| defer (context hook) | receive, link, filters, address, resets, `tx_ready`; one pass at a time, a second CPU leaves a note |
+| `transmit` (any CPU) | copies the frame and starts it |
+| other ops | leave a note and arm the defer |
 
-GeneralRequests only record what is wanted and arm the hook, so nothing but the hook touches the PHY or the receive unit once the
-driver runs. Delays in the hook spin: a reset occupies one CPU until it is done.
+One lock, `card_lock`: interrupts off and a KEE spinlock. It guards the interrupt mask and the transmit ring. The receive ring belongs to
+the defer. The stack is only ever called from the defer, with the lock released. The defer re-enables the adapter's interrupts when it has
+finished; while there is more to do it arms itself again with the adapter still masked.
 
 ## Receive
 
-372 buffers of 2 KB in 12 blocks of 64 KB, each with its own GDT selector. 256 are in the ring. A received buffer is replaced
-from the pool and lent to the protocol without a copy; it comes back at once or with ReceiveRelease. With no spare buffer the frame is
-dropped (`nobuf=`) and its buffer reused. lem parts write legacy descriptors, em parts extended ones.
+256 buffers of 2 KB, the driver's own. The defer copies each frame into a buffer from `rx_get`, calls `rx_deliver` after 16 frames and
+handles at most 256 in one pass. Without a buffer the frame is dropped (`nobuf=`).
 
 ## Transmit
 
-The frame is copied into a 2 KB buffer that belongs to its descriptor, so TransmitChain finishes synchronously and no
-TransmitConfirm is needed. Finished descriptors are collected by the next transmit; there is no transmit interrupt.
+The frame is copied into a 2 KB buffer that belongs to its descriptor. Finished descriptors are collected by the next transmit, so there
+is normally no transmit interrupt. When the ring is full, `transmit` answers MAC32_BUSY and enables that interrupt; the defer calls `tx_ready`
+once a quarter of the ring is free (or the link is gone) and turns it off again.
 
 ## Workarounds kept from FreeBSD
 

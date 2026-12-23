@@ -4,37 +4,40 @@
  */
 #include "drv.h"
 
-extern ULONG  g_cs32_start, g_cs32_len, g_ds32_start, g_ds32_len;
-
 ULONG       g_last_err;
 const char *g_last_err_txt = "none";
 
 static const char hx[] = "0123456789ABCDEF";
 
-/* ---- trace -------------------------------------------------------------------------- */
+/* ---- trace: COM1, for a boot that does not get as far as the stack's log --------------- */
+static void tcom(char c)
+{
+   USHORT n = 0xFFFF;
+
+   while (n-- && !(dd_inpb(0x3FD) & 0x20)) ;
+   dd_outpb(0x3F8, (UCHAR)c);
+}
+
 void tstr(const char *s)
 {
    while (*s)
-      tcom_always(*s++);
+      tcom(*s++);
 }
 
-void th32(ULONG v)
+static void th32(ULONG v)
 {
    USHORT i;
 
    for (i = 8; i > 0; i--)
-      tcom_always(hx[(v >> ((i - 1) * 4)) & 15]);
+      tcom(hx[(v >> ((i - 1) * 4)) & 15]);
 }
 
-void th16(USHORT v)
+void dd_step(USHORT n)
 {
-   USHORT i;
-
-   for (i = 4; i > 0; i--)
-      tcom_always(hx[(v >> ((i - 1) * 4)) & 15]);
+   tstr("[S0");
+   tcom((char)('0' + n));
+   tcom(']');
 }
-
-void tnl(void)      { tcom_always(13); tcom_always(10); }
 
 void dd_err(const char *what, ULONG v)
 {
@@ -42,15 +45,15 @@ void dd_err(const char *what, ULONG v)
    g_last_err = v;
    tstr("[" DRV_NAME ": ");
    tstr(what);
-   tcom_always(' ');
+   tcom(' ');
    th32(v);
-   tcom_always(']');
-   tnl();
+   tstr("]\r\n");
+   stk_log(what, v);
 }
 
 /* ---- one request at a time ----------------------------------------------------------- */
 #define DEV_EVENT 0x45314B44UL
-static UCHAR g_dev_busy;
+static volatile UCHAR g_dev_busy;
 
 static void dev_lock(void)
 {
@@ -116,7 +119,7 @@ void dd_dev_write(USHORT sfn, ULONG phys, USHORT n)
          g_cmd[g_cmdn++] = c;
    }
    dev_unlock();
-   phys_iounmap(va);
+   phys_iounmap(va, phys, n);
 }
 
 /* ---- status text --------------------------------------------------------------------- */
@@ -169,14 +172,12 @@ static void build_status(void)
    nl();
    ps("LASTERR="); ps(g_last_err_txt); ps(" "); ph(g_last_err, 8); nl();
    hw_status();
-   ndis_status();
-   ps("IRQ="); pd(g_pci_irq); ps(g_msi ? " MSI" : " INTx"); ps(g_irq_hooked ? " hooked" : " NOT-HOOKED");
-   ps(" count="); pd(g_irq_count); ps(" notours="); pd(g_irq_spurious); ps(" hooks="); pd(g_hook_runs);
-   ps(" armfail="); pd(g_hook_armfail); ps(" timer="); pd(g_tmr_ticks); ps("/"); pd(g_tmr_found); nl();
-   ps("MSI stage="); pd(g_msi_stage); ps(" psd="); ph(g_psd_attach_rc, 4); ps(" rc="); ph((ULONG)g_msi_rc, 8);
-   ps(" RM stage="); pd(g_rm_stage); ps(" rc="); ph((ULONG)g_rm_rc, 4); ps("/"); ph((ULONG)g_rm_irq_rc, 4); nl();
+   stk_status();
+   ps("IRQ="); pd(g_pci_irq); ps(" INTx"); ps(g_irq_hooked ? " hooked" : " NOT-HOOKED");
+   ps(" count="); pd(g_irq_count); ps(" notours="); pd(g_irq_spurious); ps(" timer="); pd(g_tmr_ticks); ps("/"); pd(g_tmr_found);
+   nl();
    ps("CODE32="); ph(g_cs32_start, 8); ps("+"); ph(g_cs32_len, 6); ps(" DATA32="); ph(g_ds32_start, 8); ps("+");
-   ph(g_ds32_len, 6); ps(" DATA16="); ph(g_data16_sel, 4); ps(" TSCMHZ="); pd(g_tsc_mhz); nl();
+   ph(g_ds32_len, 6); ps(" TSCMHZ="); pd(g_tsc_mhz); nl();
    ps("DBG "); ph(g_dbg_addr, 5); ps("="); ph(g_dbg_val, 8); nl();
 }
 
@@ -199,7 +200,7 @@ USHORT dd_dev_read(USHORT sfn, ULONG phys, USHORT n)
       va = (UCHAR *)phys_ioremap(phys, k);
       if (va) {
          rt_movmem(va, g_txt + g_tpos, k);
-         phys_iounmap(va);
+         phys_iounmap(va, phys, k);
          g_tpos = (USHORT)(g_tpos + k);
       } else
          k = 0;

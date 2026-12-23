@@ -1,44 +1,50 @@
-# E1000EM - Intel PRO/1000 Ethernet for OS/2 and ArcaOS
+# E1KEM32 - Intel PRO/1000 Ethernet for OS/2 and ArcaOS, 32-bit interface
 
-An NDIS 2.0.1 MAC driver for the Intel gigabit adapters that FreeBSD drives with **lem(4)** and **em(4)**. The OS/2 side
-comes from the [iwlwifi driver](https://github.com/psmedley/iwlwifi) (mixed 16/32-bit LX physical device driver, Open Watcom,
-no IBM DDK); the adapter side is FreeBSD's Intel shared code, compiled unmodified. There is no GenMAC interface.
+**Branch `mac32`.** The driver of `main` without NDIS 2: it talks to the network stack through **MAC32**, the flat 32-bit driver
+interface of Michael Greene's OS2TCPIP project (draft 0.3). The adapter side is the same FreeBSD em(4)/lem(4) and Intel shared code.
+All of the driver's own code is 32-bit; the only 16-bit code is MAC32's ready-made template header (`src/mac32/mac32hdr.asm`),
+because OS/2 enters a DEVICE= driver in 16-bit mode.
 
-> **Status: 0.1.1, not yet run on a real adapter.** 0.1.0 works on OS/2 in VirtualBox (82540EM, 2 processors): an 856 MB receive run
-> without a lost frame, and recovery after a reset. Bulk sending and cable unplug are still to be tested there. The binary also
-> passes `tests/sim`, which runs `E1000EM.OS2` under QEMU against emulated 82540EM, 82544GC, 82545EM and 82574L adapters with OS/2's
-> services imitated. Keep a CONFIG.SYS you can go back to. [docs/TESTING.md](docs/TESTING.md) says what was and was not covered.
+> **Status: 0.2.0, never run on OS/2.** It needs OS2TCPIP's own `PROTMAN.OS2` (device `MAC32$`) and `AFINETK.SYS`, which are not part of
+> this repository or of the draft. **It does not work with IBM's PROTMAN or TCP/IP: use `main` (E1000EM.OS2) there.**
+> It passes `tests/sim`, which runs the built `E1KEM32.OS2` under QEMU with OS/2 and the stack imitated.
+
+[docs/MAC32-REVIEW.md](docs/MAC32-REVIEW.md) is the feedback on the draft that came out of the port.
+
+## Compared with `main`
+
+| | `main`, E1000EM.OS2 | this branch, E1KEM32.OS2 |
+|---|---|---|
+| Interface | NDIS 2.0.1, any OS/2 stack | MAC32 1.0 draft 0.3, OS2TCPIP only |
+| 16-bit code of its own | startup16, ndis16, rt32, segments | none |
+| Receive | buffers lent to the protocol, no copy in the driver | one copy into the stack's buffer |
+| Interrupts | MSI for PCI Express parts through ACPI.PSD, else INTx | INTx only: MAC32 1.0 has no MSI |
+| Resource Manager | registers adapter and resources | no: MAC32 1.0 has no service for it |
+| Adapters, SPEED, DUPLEX, FLOWCONTROL, ADAPTER, IRQ, NETADDRESS | yes | the same |
+| `copy \DEV\E1KEM$ con`, `echo reset` | yes | the same |
+
+Both use the device name `E1KEM$`: load only one of them.
 
 ## Adapters
 
-| Class | Families | State |
-|---|---|---|
-| lem | 82540, 82544, 82545 | 82540EM works on OS/2 in VirtualBox; 82544GC, 82545EM tested in emulation only |
-| lem | 82542, 82543, 82541, 82546, 82547 | built, untested |
-| em | 82574 | 82574L tested in emulation |
-| em | 82571, 82572, 82573, 82583, 80003ES2LAN | built, untested |
-| em | ICH8, ICH9, ICH10 (82566, 82567, 82562) | built, untested |
-| em | 82577, 82578, 82579, I217, I218, I219 | built, untested |
-
-`src/em/em_ids.c` is the full list of PCI ids. The igb class (82575, 82576, 82580, I350, I210, I211) is not included; see
-[docs/NEXT.md](docs/NEXT.md).
+As on `main`: lem class 82540 to 82547, em class 82571 to 82583, ICH8 to ICH10, 82577 to I219. `src/em/em_ids.c` lists the PCI ids. Tested
+in emulation: 82540EM, 82544GC, 82545EM, 82574L. One adapter per system; `ADAPTER = n` chooses. Frames up to 1514 bytes.
 
 ## Install
 
-1. Remove any other driver for the same adapter.
-2. Copy `bin\E1000EM.OS2` and `bin\E1000EM.NIF` to `C:\IBMCOM\MACS`.
-3. In MPTS / NAPS add *Intel PRO/1000 Gigabit Ethernet (FreeBSD em/lem based)* and bind TCP/IP to it.
+With OS2TCPIP installed and working:
+
+1. Copy `bin\E1KEM32.OS2` (and `bin\E1KEM32.NIF`) to `C:\IBMCOM\MACS`, and remove any other driver for the adapter from CONFIG.SYS.
+2. Add `DEVICE=C:\IBMCOM\MACS\E1KEM32.OS2` after OS2TCPIP's PROTMAN.OS2.
+3. PROTOCOL.INI: a section with `DriverName = E1KEM$`, named in the protocol's `Bindings`; see `install/PROTOCOL.INI.example`.
 4. Reboot. `copy \DEV\E1KEM$ con` prints the driver's state.
-
-`DEVICE=` switches: `/V` banner, `/Q` quiet, `/W` pause 30 s after boot, `/B` beep at each INIT step, `/S1`..`/S4` stop INIT after
-that step. PROTOCOL.INI options are described in `install/PROTOCOL.INI.example`.
-
-One adapter per system: with several, `ADAPTER = n` chooses. Frames are at most 1514 bytes (no jumbo frames, no VLAN tags).
 
 ## Building
 
-    export WATCOM=/path/to/open-watcom-2 PATH=$WATCOM/binl64:$WATCOM/binl:$PATH INCLUDE=
-    make -C src                  # -> src/E1000EM.OS2
+Open Watcom 2.0 and [JWasm](https://github.com/Baron-von-Riedesel/JWasm); the template header needs JWasm's syntax.
+
+    export WATCOM=/path/to/open-watcom-2 PATH=$WATCOM/binl64:$WATCOM/binl:/path/to/jwasm:$PATH INCLUDE=
+    make -C src                  # -> src/E1KEM32.OS2
     sh tests/sim/run.sh          # needs nasm, gcc -m32, qemu-system-i386, python3
     sh tests/rt64/run.sh
 
@@ -46,5 +52,5 @@ On OS/2: `build.cmd` in `src` (not tried yet).
 
 ## Licence
 
-GPL-2.0-only as a whole (`COPYING`); the FreeBSD/Intel parts are BSD-3-Clause (`src/e1000/LICENSE`).
-See [PROVENANCE.md](PROVENANCE.md).
+GPL-2.0-only as a whole (`COPYING`); the FreeBSD/Intel parts are BSD-3-Clause (`src/e1000/LICENSE`), the MAC32 files 0BSD
+(`src/mac32/LICENSE.txt`). See [PROVENANCE.md](PROVENANCE.md).
