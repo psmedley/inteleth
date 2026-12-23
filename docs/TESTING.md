@@ -19,12 +19,12 @@ and in further runs: no adapter, polling with a dead interrupt line, choice of t
 
 | Date | Version | Machine | Result |
 |---|---|---|---|
-| 24 Dec 2026 | 0.1.0 | VirtualBox, PRO/1000 MT Desktop (82540EM), INTx on IRQ 19 | 608430 frames / 856 MB received, none lost or damaged, all buffers returned; 93775 frames sent, nearly all small; `echo reset` recovers; Resource Manager registration succeeds. Number of CPUs not recorded |
+| 24 Dec 2026 | 0.1.0 | VirtualBox with 2 processors, PRO/1000 MT Desktop (82540EM), INTx on IRQ 19 | 608430 frames / 856 MB received, none lost or damaged, all buffers returned; 93775 frames sent, nearly all small; `echo reset` recovers; Resource Manager registration succeeds |
 
 ## What has not
 
 * any real adapter
-* on OS/2: bulk sending (large frames), cable out and in, more than one CPU (not known to have been covered)
+* on OS/2: bulk sending (large frames), also while receiving on more than one CPU; cable out and in
 * MSI through ACPI.PSD (code taken over from iwlwifi; the harness has no PSD, and the 82540EM does not use MSI)
 * shared interrupt lines
 * every family other than the four above, in particular **all ICH and PCH parts** (82566 to I219): their PHY and flash access
