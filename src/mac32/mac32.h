@@ -82,8 +82,9 @@
  *     task time only: from a defer, from poll or inside an op, never
  *     from the interrupt handler or the timer function. The stack's
  *     queues are guarded by interrupts off and the kernel's 16-bit
- *     driver lock, and that lock does nothing at interrupt time: the
- *     other CPU can be in the same queue. (That lock does not guard
+ *     driver lock (MAC32$ takes it around a defer function), and that
+ *     lock does nothing at interrupt time: the other CPU can be in the
+ *     same queue. (That lock does not guard
  *     the MAC: its handler and timer run without it.)
  *
  *   Receive

@@ -3,7 +3,7 @@
  * mac32.c - the driver as a MAC32 MAC: mac32_card and its calls, PROTOCOL.INI, the defer, frames to and from the stack,
  * and the device's own requests. It takes the place of the NDIS build's ndis.c, strat.c and all 16-bit code.
  *
- * Who runs where (src/mac32/mac32.h, Notes, draft 0.3):
+ * Who runs where (src/mac32/mac32.h, Notes, draft 0.4):
  *   mac32_init                 INITCOMPLETE, task time: the whole bring-up; delays may block
  *   mac_isr, mac_timer         interrupt time: card_lock, svc->defer and svc->log only
  *   mac_defer                  task time, one pass at a time (g_indefer): receive, link, filters, resets, tx_ready. The only

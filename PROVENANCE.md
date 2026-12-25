@@ -2,7 +2,7 @@
 
 | Part | Source | Licence |
 |---|---|---|
-| `src/mac32/*` | OS2TCPIP MAC32 draft 0.3 (Michael Greene), **unmodified** | 0BSD |
+| `src/mac32/*` | OS2TCPIP MAC32 draft 0.4 (Michael Greene), **unmodified** | 0BSD |
 | `src/os2/mac32.c`, `shell.c`, `mac32cfg.inc`, `begin32.asm`, `end32.asm` | new; parts of the PCI power-up and the receive filter from this repository's NDIS driver | GPL-2.0-only |
 | `src/os2/os2dd.h`, `kee.h`, `drv.h` | from the NDIS driver, which took them from psmedley/iwlwifi `src/os2`, commit eef1d2e; reduced | GPL-2.0-only |
 | `src/os2/time.c`, `rt64.asm`, `dbg.c` | from the NDIS driver (`dbg.c` follows the iwlwifi one) | GPL-2.0-only |

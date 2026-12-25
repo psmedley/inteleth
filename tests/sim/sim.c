@@ -6,7 +6,7 @@
  * services it imports, plays CONFIG.SYS (INIT, INITCOMPLETE), PROTMAN (\\DEV\\MAC32$, struct mac32_svc) and the stack, and
  * exchanges frames with tests/sim/peer.py. Runs at CPL 0 throughout, on one CPU, without paging.
  *
- * It stops the test when the driver breaks a rule of the MAC32 draft 0.3: a call into the stack at interrupt time or with a
+ * It stops the test when the driver breaks a rule of the MAC32 draft 0.4: a call into the stack at interrupt time or with a
  * spinlock held, a spinlock taken twice or with interrupts on, an interrupt handler that leaves the card unmasked, more than
  * 16 frames without rx_deliver.
  */

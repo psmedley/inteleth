@@ -34,6 +34,9 @@ One lock, `card_lock`: interrupts off and a KEE spinlock. It guards the interrup
 the defer. The stack is only ever called from the defer, with the lock released. The defer re-enables the adapter's interrupts when it has
 finished; while there is more to do it arms itself again with the adapter still masked.
 
+PROTMAN also holds the kernel's 16-bit driver lock around the defer. That protects the stack's queues, not the adapter: the handler, the timer
+and possibly `transmit` run without it. It also means that a long defer (a reset) holds up 16-bit drivers.
+
 ## Receive
 
 256 buffers of 2 KB, the driver's own. The defer copies each frame into a buffer from `rx_get`, calls `rx_deliver` after 16 frames and

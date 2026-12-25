@@ -42,8 +42,7 @@
 ;
 ;   This file is part of the os2tcpip project, a rebuild of the OS/2
 ;   MPTN components with Open Watcom v2 (>29 Nov2026 snapshot),
-;   JWasm and JWlink. MAC32 is the project's own interface (plans 55,
-;   56); this file and mac32.h are 0BSD so that a MAC under any licence
+;   JWasm and JWlink. MAC32 is the project's own interface; this file and mac32.h are 0BSD so that a MAC under any licence
 ;   can use them.
 ;
 ; ========================================================================

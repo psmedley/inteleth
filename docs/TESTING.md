@@ -31,6 +31,8 @@ Five drivers broken on purpose were each caught.
 
 ## First run on a machine
 
+Use OS2TCPIP 1.0.0.15 or later: with a MAC32 card 1.0.0.14 can stop with TRAP 000E when much data comes in (a fault in its AFINETK, says draft 0.4).
+
 `copy \DEV\E1KEM$ con`; please send all of it with a report. COM1 carries `[Snn]` steps and errors, and the stack's log (`m32log`, in the draft's `tests/mac32nul`) the start-up line.
 
 | Text | Meaning |
