@@ -9,7 +9,7 @@
 #include "os2dd.h"
 
 #define DRV_NAME        "E1000EM"
-#define DRV_VERSION     "0.1.1"
+#define DRV_VERSION     "0.1.2"
 #define DRV_NIF         "E1000EM_NIF"
 #define DRV_NIF_LC      "e1000em_nif"
 

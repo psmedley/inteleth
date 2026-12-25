@@ -69,6 +69,7 @@ static u32 irqs_ours, irqs_not, eois;
 struct regs { u32 gs, fs, es, ds, edi, esi, ebp, esp, ebx, edx, ecx, eax, no, eip, cs, efl; };
 static u32 drv16(u16 off) { struct r16 r = { 0x5555, drv_ds, drv_ds }; return call16((drv_cs << 16) | off, NULL, 0, &r); }
 
+static u32 iflag(void) { u32 e; asm volatile("pushfl; popl %0" : "=r"(e)); return e & 0x200; }
 void isr_c(struct regs *r)
 {
    u32 no = r->no & 0xff;
@@ -85,7 +86,10 @@ void isr_c(struct regs *r)
    }
    if (irq_off[no]) {
       u32 e = eois;
-      if (drv16(irq_off[no]) & 0x10000) { irqs_not++; if (no >= 8) outb(0xA0, 0x20); outb(0x20, 0x20); }
+      if (irq_shared[no]) sti();                /* the kernel calls a shared handler with interrupts on */
+      u32 cf = drv16(irq_off[no]) & 0x10000, i = iflag(); cli();
+      if (!cf && i) die("handler returned with interrupts on after its EOI");
+      if (cf) { irqs_not++; if (no >= 8) outb(0xA0, 0x20); outb(0x20, 0x20); }
       else { irqs_ours++; if (eois != e + 1) die("interrupt claimed with %d EOIs", eois - e); }
       return;
    }
@@ -160,7 +164,7 @@ void devhlp_c(struct dregs *r)
    case 0x2E: s = r->esi & 0xffff; psel_base = (r->eax << 16) | (r->ebx & 0xffff); psel_n++;
               if (!(r->ecx & 0xffff)) die("PhysToGDT length 0");
               setsel(s, psel_base, r->ecx & 0xffff, 0x92, 0); break;
-   case 0x31: i = r->eax & 0xff; eois++; if (i >= 8) outb(0xA0, 0x20); outb(0x20, 0x20); break;
+   case 0x31: i = r->eax & 0xff; eois++; if (iflag()) die("EOI with interrupts on"); if (i >= 8) outb(0xA0, 0x20); outb(0x20, 0x20); break;
    case 0x5B: r->eax = lin((r->eax << 16) | (r->esi & 0xffff)); break;
    case 0x5C: setsel(r->eax & 0xffff, r->ebx, r->ecx, 0x92, 0); break;
    case 0x63: hook_off = r->eax & 0xffff; r->eax = 0x1234; break;

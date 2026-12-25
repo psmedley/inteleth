@@ -11,6 +11,7 @@ protocol. Another process is the other end of the wire. For each of 82540EM, 825
 * transmit from inside ReceiveChain; buffers held and released; the pool exhausted; IndicationOff / On
 * multicast list, broadcast, directed and promiscuous filters; SetStationAddress; ResetMAC under traffic
 * full transmit ring and watchdog recovery; cable out and in; silence after shutdown
+* interrupts off from the EOI until the handler returns (0.1.2)
 
 and in further runs: no adapter, polling with a dead interrupt line, choice of the second adapter, NETADDRESS.
 `tests/rt64/run.sh` checks the 64-bit arithmetic helpers.

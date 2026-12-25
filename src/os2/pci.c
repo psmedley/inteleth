@@ -230,18 +230,22 @@ void __cdecl dd_hook_c(void)
    }
 }
 
-/* Interrupt time (startup16.asm:irq_entry_16 -> rt32.asm:IRQ32_). */
+/* Interrupt time (startup16.asm:irq_entry_16 -> rt32.asm:IRQ32_). A shared line's handler is called with interrupts on. They go
+ * off before the EOI and stay off until the kernel is through with this interrupt (IRQ32_ returns that way): otherwise the next one,
+ * once the hook on another CPU has unmasked the adapter, comes in on top of this one, and enough of them overflow the interrupt stack. */
 USHORT __cdecl dd_irq_c(void)
 {
    if (!hw_irq()) {
       g_irq_spurious++;
       if (g_msi) {                              /* an MSI vector is ours alone: always acknowledge it */
+         (void)rt_irq_save();
          dd_dh_eoi(g_pci_irq);
          return 1;
       }
       return 0;
    }
    g_irq_count++;
+   (void)rt_irq_save();
    dd_dh_eoi(g_pci_irq);
    hook_arm();
    return 1;

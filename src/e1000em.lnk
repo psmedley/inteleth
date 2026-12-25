@@ -10,7 +10,7 @@ system os2v2 physdevice
 name E1000EM.OS2
 option quiet,map=E1000EM.map,verbose,caseexact,int,tog,dosseg,eliminate,nodefaultlibs,alignment=16
 option modname='E1000EM'
-option description '@#E1000EM-OS2:0.1.1#@##1## 22 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet NDIS driver for OS/2 and ArcaOS'
+option description '@#E1000EM-OS2:0.1.2#@##1## 25 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet NDIS driver for OS/2 and ArcaOS'
 segment class 'DATA16' shared
 segment class 'DATA'   shared
 segment class 'CONST'  shared

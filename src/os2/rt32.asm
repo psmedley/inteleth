@@ -234,9 +234,12 @@ IRQ32_ proc far
         call    _dd_irq_c
         mov     ebx, eax                ; preserve 0/1 result across THUNK_TO_16
         THUNK_TO_16
-        popfd
         test    ebx, ebx
         jz      short @@irq_notours
+        pop     ebx                     ; ours, EOI sent: return with interrupts off (see dd_irq_c)
+        and     ebx, NOT 200h
+        push    ebx
+        popfd
         pop     gs
         pop     fs
         pop     es
@@ -245,6 +248,7 @@ IRQ32_ proc far
         clc
         retf
 @@irq_notours:
+        popfd                           ; not ours: the next handler gets the flags we got
         pop     gs
         pop     fs
         pop     es
