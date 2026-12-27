@@ -2,7 +2,7 @@
 
 ## What has been tested
 
-**Nothing on OS/2 yet.** The adapter code is the same as in the NDIS driver on `main`, which works on OS/2 in VirtualBox (82540EM).
+**Nothing on OS/2 by this project yet.** The adapter code is the same as in the NDIS driver on `main`, which works on OS/2 in VirtualBox (82540EM).
 
 `tests/sim/run.sh` boots a small kernel in QEMU that loads the built `E1KEM32.OS2`, applies its LX fixups, provides the KEE, DevHlp and
 16-bit DOSCALLS services it uses, and plays CONFIG.SYS, PROTMAN's MAC32$ and the stack. These are imitations written from the draft, not
@@ -14,11 +14,15 @@ OS2TCPIP itself. Another process is the other end of the wire. For each of 82540
 * all filters and the multicast list; `set_station_addr`; `reset` under traffic
 * full ring: MAC32_BUSY, no interrupt storm, one `tx_ready` when there is room; watchdog recovery; cable out and in; silence after shutdown
 
-and in further runs: no adapter, polling with a dead interrupt line, choice of the second adapter, NETADDRESS.
+and in further runs: no adapter (and its status text), polling with a dead interrupt line, choice of the second adapter, NETADDRESS.
+
+The 82574L runs on MSI, delivered by the emulated card, and once more on its line with a PROTMAN of MAC32 1.0. Further runs: an MSI that never arrives,
+none to be had, `MSI = 0`.
 
 The run stops when the driver breaks a rule of the draft: a call into the stack at interrupt time or with a spinlock held, a spinlock taken
-twice or with interrupts on, a handler that leaves the adapter unmasked, more than 16 frames without `rx_deliver`, a receive buffer overrun.
-Five drivers broken on purpose were each caught.
+twice or with interrupts on, a handler that leaves the adapter unmasked, more than 256 frames without `rx_deliver`, a receive buffer overrun, `irq_attach_msi` or
+`irq_detach` with the adapter unmasked, a 1.1 service on a 1.0 PROTMAN, a service other than `log` and `ini_get` after a failed start.
+Drivers broken on purpose were each caught.
 
 `tests/rt64/run.sh` checks the 64-bit arithmetic helpers.
 
@@ -31,7 +35,7 @@ Five drivers broken on purpose were each caught.
 
 ## First run on a machine
 
-Use OS2TCPIP 1.0.0.15 or later: with a MAC32 card 1.0.0.14 can stop with TRAP 000E when much data comes in (a fault in its AFINETK, says draft 0.4).
+Use OS2TCPIP 1.0.0.15 or later: with a MAC32 card 1.0.0.14 can stop with TRAP 000E when much data comes in (a fault in its AFINETK, say its authors). MSI needs 1.0.0.17.
 
 `copy \DEV\E1KEM$ con`; please send all of it with a report. COM1 carries `[Snn]` steps and errors, and the stack's log (`m32log`, in the draft's `tests/mac32nul`) the start-up line.
 
@@ -40,12 +44,14 @@ Use OS2TCPIP 1.0.0.15 or later: with a MAC32 card 1.0.0.14 can stop with TRAP 00
 | `STATE=10 READY` | running. 3 shared code / PHY set-up, 4 reset, 5 EEPROM, 7 start-up; `LASTERR=` has the reason |
 | `LINK=1000 full` | negotiated link; `changes=` counts transitions, `resets=` with the last reason in brackets |
 | `MAC32 OPEN filter=DB` | the stack has opened the driver, and the filter it wants |
-| `IRQ=.. count=` | interrupts taken. 0 with traffic: the line is dead and the driver polls (slow); try `IRQ = n` |
+| `IRQ=MSI` or `IRQ=11 INTx` | the interrupt in use |
+| `count=` | interrupts taken. 0 with traffic: the driver polls (slow); try `IRQ = n` |
+| `LASTERR=MSI never came` | the MSI was attached but did not work; the line is used now. Please report it |
 | `nobuf=`, `overruns=` | frames lost because the stack had no buffer, or the defer was too slow |
 | `busy=` | MAC32_BUSY answers |
 | `watchdog=` | transmitter hung and was reset |
 
-If `mac32_init` fails the template answers for the device and the text cannot be read; the reason is in the stack's log and on COM1.
+If the driver does not start the text can still be read (since 0.3.0): `STATE=` and `LASTERR=` say where and why. The stack's log and COM1 have it too.
 
 `echo reset > \DEV\E1KEM$` restarts the adapter; `echo r 00008 > \DEV\E1KEM$` reads a register into the `DBG` line.
 
@@ -61,6 +67,7 @@ Choose *Intel PRO/1000 MT Desktop (82540EM)*. Compared with QEMU (from reading V
 
 ## I219-V
 
-Untested code path, and INTx only. If `IRQ= count=` stays 0 with traffic, try `IRQ = n`. If the link does not come up, compare a cold power-on
+Untested code path. With OS2TCPIP 1.0.0.17 it asks for an MSI; nobody has seen MAC32's MSI on real hardware yet, so please report the `IRQ=` line.
+If `count=` stays 0 with traffic, try `MSI = 0`, then `IRQ = n`. If the link does not come up, compare a cold power-on
 with a restart from another operating system: the PHY is shared with the Management Engine. `LASTERR=BAR0 is above 4 GB` means the BIOS must keep
-PCI devices below 4 GB ("Above 4G Decoding" off). Try this machine with `main` first: it is the better-tested driver and has MSI.
+PCI devices below 4 GB ("Above 4G Decoding" off). Try this machine with `main` first: it is the better-tested driver.

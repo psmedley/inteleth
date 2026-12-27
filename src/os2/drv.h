@@ -9,7 +9,7 @@
 #include "os2dd.h"
 
 #define DRV_NAME        "E1KEM32"
-#define DRV_VERSION     "0.2.0"
+#define DRV_VERSION     "0.3.0"
 
 /* ---- trace, status text (dbg.c) ---------------------------------------------------------------- */
 void   tstr(const char *s);                     /* COM1 */
@@ -72,6 +72,8 @@ int    mem_init(void);
 void   mem_free(void);
 void  *phys_ioremap(ULONG phys, ULONG size);
 void   phys_iounmap(void *va, ULONG phys, ULONG size);
+void  *xfer_map(ULONG phys, ULONG size);        /* a READ or WRITE buffer: on KEE, so it also works after a failed start */
+void   xfer_unmap(void *va);
 extern DMA    g_rings;                          /* 8 KB, page aligned: transmit ring, receive ring */
 extern DMA    g_txblk[TX_BLOCKS], g_rxblk[RX_BLOCKS];
 extern USHORT g_ntxblk, g_nrxblk;
@@ -79,7 +81,7 @@ extern USHORT g_ntxblk, g_nrxblk;
 /* ---- the stack side (mac32.c) ------------------------------------------------------------------ */
 extern UCHAR  g_cfgmac;                         /* NETADDRESS given */
 extern UCHAR  g_mymac[6];                       /* the address in use */
-extern USHORT g_cfg_adapter, g_cfg_speed, g_cfg_duplex, g_cfg_fc, g_cfg_irq;
+extern USHORT g_cfg_adapter, g_cfg_speed, g_cfg_duplex, g_cfg_fc, g_cfg_irq, g_cfg_msi;
 void   stk_set_mac(const UCHAR *perm, const UCHAR *curr);
 void   stk_log(const char *what, ULONG v);
 int    irq_hook(void);
@@ -90,17 +92,18 @@ void   hook_arm(void);                          /* any time */
 /* from the defer only, the card's lock released */
 void   stk_rx(const UCHAR *frame, USHORT len);  /* filter, copy into a stack buffer, queue */
 void   stk_rx_err(ULONG crc, ULONG hw, ULONG nobuf);
-void   stk_deliver(void);                       /* after every RX_BATCH frames */
+void   stk_deliver(void);                       /* once, at the end of a pass of at most RX_RING_MAX frames */
 void   stk_filter_read(void);                   /* the stack's filter and multicast list into the copies below */
 extern UCHAR  g_want_promisc, g_want_allmulti;
 USHORT stk_mc_list(UCHAR *out);                 /* packed 6-byte addresses, returns the count (at most MC_MAX) */
 #define MC_MAX       32
 void   stk_status(void);
 extern USHORT g_irq_hooked, g_tmr_hooked;
+extern UCHAR  g_msi;                            /* the interrupt is an MSI */
 extern ULONG  g_irq_count, g_irq_spurious, g_hook_runs, g_tmr_ticks, g_tmr_found;
 
 /* ---- the adapter (em/em_main.c) ---------------------------------------------------------------- */
-#define RX_BATCH     16                         /* frames per stk_deliver */
+#define RX_BATCH     16                         /* frames after which the buffers go back to the adapter */
 const char *hw_match(USHORT ven, USHORT dev);   /* the adapter's name, NULL = not one of ours */
 USHORT hw_id(USHORT i);                         /* the i-th device id, 0 = end */
 extern USHORT g_hw_ready, g_hw_failed, g_hw_state;
@@ -110,6 +113,8 @@ void   hw_shutdown(void);
 int    hw_irq(void);                            /* INTERRUPT TIME: 1 = ours (adapter now masked) */
 int    hw_service(void);                        /* the defer: 1 = more is waiting, run again with the card masked */
 void   hw_unmask(void);                         /* card's lock held */
+void   hw_mask(void);                           /* task time, lock not held; the end of the defer unmasks */
+int    hw_msi_ok(void);                         /* 1 = this adapter's MSI may be used */
 void   hw_tick(void);                           /* note a one-second tick for the next hw_service */
 void   hw_request_reset(const char *why);
 void   hw_filter_dirty(void);

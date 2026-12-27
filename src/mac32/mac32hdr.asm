@@ -24,6 +24,13 @@
 ; Notes   : - mac32cfg.inc (the MAC's, on the include path) defines
 ;             MAC32_DEVNAME, the 8-character device name, e.g.
 ;               MAC32_DEVNAME equ <'RTL8125$'>
+;             and may define MAC32_BANNER, a text (at most 60 characters)
+;             that INIT shows after the name once MAC32$ took the card:
+;               MAC32_BANNER equ <'RTL8125 1.0, 32-bit driver'>
+;             and MAC32_FAILCALLS (equ 1): after a mac32_init that failed
+;             requests still go to mac32_strategy, so that the MAC can say
+;             why through its own device (m->svc is set, but only log and
+;             ini_get may be used). SHUTDOWN then comes too.
 ;           - The link needs: format os2 lx physdevice, option mixed1632,
 ;             and the imports KEE_40 KEE.40, KEE_41 KEE.41, DOSOPEN
 ;             DOSCALLS.70, DOSCLOSE DOSCALLS.59, DOSWRITE DOSCALLS.138,
@@ -42,20 +49,41 @@
 ;
 ;   This file is part of the os2tcpip project, a rebuild of the OS/2
 ;   MPTN components with Open Watcom v2 (>29 Nov2026 snapshot),
-;   JWasm and JWlink. MAC32 is the project's own interface; this file and mac32.h are 0BSD so that a MAC under any licence
+;   JWasm and JWlink. MAC32 is the project's own interface;
+;   this file and mac32.h are 0BSD so that a MAC under any licence
 ;   can use them.
 ;
 ; ========================================================================
 ;
 ; Written with AI assistance (Claude Opus 5.5 by Anthropic) under the
 ; direction and review of the maintainer. Built with Open Watcom 2.0 on
-; Linux, Windows XP and OS/2. Corrections are welcome.
+; Linux, Windows XP and ArcaOS 5.1. Corrections are welcome.
 ;
+; ========================================================================
+;
+; Change log:
+;
+;   2026-12-21  MG  Initial version. Corrected in
+;                   review: INIT reloads the packet pointer after the DOS
+;                   calls; 810Ch without a card; the name's length is
+;                   checked.
+;   2026-12-21  MG  cardflat is a flat offset (dd offset FLAT:...): without
+;                   "offset" JWasm made it a 16:16 alias pointer (LX fixup
+;                   type 13h), and PROTMAN's MAC32$ trapped (000E, CR2
+;                   2AD000B8) reading the card.
+;   2026-12-24  MG  MAC32_BANNER (optional): a line on the screen at INIT
+;                   (a tester missed VTNET32's). The card's address and
+;                   IRQ are known only at INITCOMPLETE, too late for one.
+;   2026-12-25  MG  MAC32_FAILCALLS (optional).
+;   2026-12-25  MG  MAC32_FAILCALLS equ 0 is off, too.
 ;**************************************************************************
 
         .386p
 
         INCLUDE mac32cfg.inc
+IFNDEF MAC32_FAILCALLS
+MAC32_FAILCALLS equ     0
+ENDIF
 mac32_nlen SIZESTR MAC32_DEVNAME
 IF mac32_nlen NE 10                     ; 8 characters and the quotes
         .ERR    <MAC32_DEVNAME must be 8 characters: pad it with blanks>
@@ -105,7 +133,8 @@ devhdr  dd      -1                      ; the only header
 devhlp  dd      0
 rpsave  dd      0                       ; INIT's packet: the DOS calls may
                                         ; change ES and BX
-initok  db      0                       ; 1 once mac32_init returned 0
+initok  db      0                       ; 1 once mac32_init returned 0 (or
+                                        ; failed, with MAC32_FAILCALLS)
 cardflat dd     offset FLAT:_mac32_card ; the IOCtl's parameter (flat; without
                                         ; "offset" a 16:16 pointer)
 hfile   dw      0
@@ -118,6 +147,10 @@ m_nomac_len equ $ - m_nomac
 m_refused db    'MAC32$ refused the registration, rc '
 m_refused_len equ $ - m_refused
 m_rc    db      '0000', 13, 10
+IFDEF MAC32_BANNER
+m_banner db     MAC32_BANNER, 13, 10
+m_banner_len equ $ - m_banner
+ENDIF
 argsbuf db      128 dup (0)             ; the DEVICE= arguments
 _DATA   ENDS
 
@@ -175,8 +208,10 @@ st_initc:
         push    word ptr 1              ; mac32_init
         call    call32
         add     sp, 6
+IF MAC32_FAILCALLS EQ 0
         or      eax, eax
         jnz     st_ic1
+ENDIF
         mov     initok, 1
 st_ic1: mov     word ptr es:[bx+3], ST_DONE
         jmp     st_out
@@ -323,13 +358,34 @@ in_hex1:
         mov     cx, m_refused_len + 6   ; with m_rc after it
         jmp     in_fail
 
-in_ok:  les     bx, rpsave
+in_ok:
+IFDEF MAC32_BANNER
+        mov     si, offset m_banner
+        mov     cx, m_banner_len
+        call    say
+ENDIF
+        les     bx, rpsave
         mov     word ptr es:[bx+14], offset _end_of_code
         mov     word ptr es:[bx+16], offset DGROUP:_end_of_data
         mov     word ptr es:[bx+3], ST_DONE
         ret
 
 in_fail:                                ; SI, CX: the text after the name
+        call    say
+        les     bx, rpsave
+        mov     word ptr es:[bx+14], 0
+        mov     word ptr es:[bx+16], 0
+        mov     word ptr es:[bx+3], ST_QUIETFAIL
+        ret
+init    ENDP
+
+;**************************************************************************
+; Function: say
+; Purpose : One line on the screen at INIT: the device name and a text.
+; Parameters: SI, CX - the text (DS) and its length.
+; Notes   : The DOS calls may change ES and BX.
+;**************************************************************************
+say     PROC NEAR
         push    si
         push    cx
         push    word ptr 1              ; DosWrite( 1, name, 10, &n )
@@ -348,12 +404,8 @@ in_fail:                                ; SI, CX: the text after the name
         push    ds
         push    offset nwritten
         call    DOSWRITE
-        les     bx, rpsave
-        mov     word ptr es:[bx+14], 0
-        mov     word ptr es:[bx+16], 0
-        mov     word ptr es:[bx+3], ST_QUIETFAIL
         ret
-init    ENDP
+say     ENDP
 
 _end_of_code LABEL BYTE
 MAINSEG ENDS

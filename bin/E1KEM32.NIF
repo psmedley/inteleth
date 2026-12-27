@@ -1,7 +1,7 @@
 [E1KEM32]
 Type = NDIS
 Title = "Intel PRO/1000 Gigabit Ethernet (FreeBSD em/lem, MAC32)"
-Version = 0.2
+Version = 0.3
 DriverName = E1KEM$
 Xports = NETBEUI, LANDD
 

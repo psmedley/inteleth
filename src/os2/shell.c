@@ -57,24 +57,37 @@ USHORT pci_cfg_rd16(USHORT reg)            { return (USHORT)cfg_rd(reg, 2); }
 void   pci_cfg_wr32(USHORT reg, ULONG v)   { (void)SVC->pci_write(M, g_pci_bdf, reg, 4, v); }
 void   pci_cfg_wr16(USHORT reg, USHORT v)  { (void)SVC->pci_write(M, g_pci_bdf, reg, 2, v); }
 
-/* pci_find searches by id: ask for each of ours, and keep the adapters in bus order, as the NDIS driver counts them. */
+/* Kept in bus order, as the NDIS driver counts them. */
+static void pci_add(USHORT bdf, USHORT dev)
+{
+   USHORT j;
+
+   for (j = 0; j < g_nadapt && g_adapt_bdf[j] != bdf; j++) ;
+   if (j < g_nadapt || g_nadapt >= MAX_ADAPTERS)
+      return;
+   for (j = g_nadapt++; j > 0 && g_adapt_bdf[j - 1] > bdf; j--) {
+      g_adapt_bdf[j] = g_adapt_bdf[j - 1];
+      g_adapt_dev[j] = g_adapt_dev[j - 1];
+   }
+   g_adapt_bdf[j] = bdf;
+   g_adapt_dev[j] = dev;
+}
+
+/* MAC32 1.1 can walk the bus. With 1.0 ask for each id of ours. */
 int pci_find(void)
 {
-   USHORT   i, id, k, j;
-   uint32_t loc;
+   USHORT   i, id, k;
+   uint32_t loc, v;
 
-   for (i = 0; (id = hw_id(i)) != 0; i++)
-      for (k = 0; k < MAX_ADAPTERS && SVC->pci_find(M, 0x8086, id, k, &loc) == 0; k++) {
-         for (j = 0; j < g_nadapt && g_adapt_bdf[j] != (USHORT)loc; j++) ;
-         if (j < g_nadapt || g_nadapt >= MAX_ADAPTERS)
-            continue;
-         for (j = g_nadapt++; j > 0 && g_adapt_bdf[j - 1] > (USHORT)loc; j--) {
-            g_adapt_bdf[j] = g_adapt_bdf[j - 1];
-            g_adapt_dev[j] = g_adapt_dev[j - 1];
-         }
-         g_adapt_bdf[j] = (USHORT)loc;
-         g_adapt_dev[j] = id;
-      }
+   if (MAC32_HAS(M, pci_next)) {
+      loc = MAC32_PCI_FIRST;
+      while (SVC->pci_next(M, &loc, &v) == 0)
+         if ((v & 0xFFFF) == 0x8086 && hw_match(0x8086, (USHORT)(v >> 16)))
+            pci_add((USHORT)loc, (USHORT)(v >> 16));
+   } else
+      for (i = 0; (id = hw_id(i)) != 0; i++)
+         for (k = 0; k < MAX_ADAPTERS && SVC->pci_find(M, 0x8086, id, k, &loc) == 0; k++)
+            pci_add((USHORT)loc, id);
    return g_nadapt ? 0 : -1;
 }
 
@@ -158,7 +171,7 @@ DMA    g_txblk[TX_BLOCKS], g_rxblk[RX_BLOCKS];
 USHORT g_ntxblk, g_nrxblk;
 
 /* The rings must be aligned, and on some chips no buffer may cross a 64 KB boundary: both hold for page aligned memory,
- * which is what KernVMAlloc gives. mac32.h does not promise it, so it is checked. */
+ * which is what mac32.h promises since 1.1; checked, for a PROTMAN of 1.0. */
 static int dma_get(ULONG size, DMA *d)
 {
    uint32_t ph = 0;
@@ -203,7 +216,7 @@ void mem_free(void)
    g_rings.va = NULL;
 }
 
-/* Whole pages: mac32.h does not say what mmio_map does with an address inside a page. */
+/* Whole pages: only since 1.1 mac32.h says what mmio_map does with an address inside a page. */
 #define PG_SPAN(phys, size)  (((size) + ((phys) & 0xFFFUL) + 0xFFFUL) & ~0xFFFUL)
 
 void *phys_ioremap(ULONG phys, ULONG size)
@@ -219,9 +232,26 @@ void phys_iounmap(void *va, ULONG phys, ULONG size)
       SVC->mmio_unmap(M, (UCHAR *)va - (phys & 0xFFFUL), PG_SPAN(phys, size));
 }
 
+/* After a mac32_init that failed only svc->log and ini_get may be used, but the status text must still be readable. */
+void *xfer_map(ULONG phys, ULONG size)
+{
+   ULONG base = phys & ~0xFFFUL;
+   void *va   = NULL;
+   short sel  = 0;
+
+   if (KernVMAlloc(PG_SPAN(phys, size), KEE_VMA_PHYS, &va, (void **)&base, &sel) != 0 || !va)
+      return NULL;
+   return (void *)((UCHAR *)va + (phys & 0xFFFUL));
+}
+
+void xfer_unmap(void *va)
+{
+   if (va)
+      KernVMFree((void *)((ULONG)va & ~0xFFFUL));
+}
+
 /* ---- the 32-bit objects stay in memory -------------------------------------------------------------------
- * The draft says a physical device driver's objects are resident; the driver this comes from locks its 32-bit objects, and
- * the linker does not mark them resident. Locking resident memory costs nothing. */
+ * They must be, and mac32.h leaves open whether every loader sees to it; locking them here does no harm, it says. */
 extern UCHAR _seg_code_begin[], _seg_code_end[], _seg_data_begin[], _seg_data_end[];
 #pragma aux _seg_code_begin "*"
 #pragma aux _seg_code_end   "*"

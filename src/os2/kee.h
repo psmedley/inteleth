@@ -31,6 +31,9 @@ typedef unsigned long APIRET;
 #define KEE_VML_LONGLOCK        0x00000010UL
 #define KEE_VML_VERIFYONLY      0x00000020UL
 
+/* KernVMAlloc flag (identical to DevHlp_VMAlloc VMDHA_PHYS) */
+#define KEE_VMA_PHYS            0x00000010UL
+
 #pragma pack(push, 1)
 typedef struct {
    unsigned char lock[12];
@@ -51,6 +54,9 @@ typedef struct { char lock[4]; } KEESpinLock;
 extern void   __syscall KernAllocSpinLock(KEESpinLock *l);
 extern void   __syscall KernAcquireSpinLock(KEESpinLock *l);
 extern void   __syscall KernReleaseSpinLock(KEESpinLock *l);
+extern APIRET __syscall KernVMAlloc(unsigned long size, unsigned long flags, void **linaddr,
+                                    void **physaddr, short *sel);
+extern APIRET __syscall KernVMFree(void *linaddr);
 extern APIRET __syscall KernVMLock(unsigned long flags, void *linaddr, unsigned long size,
                                    KEEVMLock *lock, KEEVMPageList *pglist, unsigned long *pgcnt);
 

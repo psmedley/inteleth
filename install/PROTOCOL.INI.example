@@ -32,5 +32,8 @@
    ; Pause frames: 0 none, 1 obey them, 2 send them, 3 both (default)
    ; FLOWCONTROL = 0
 
-   ; Hook this interrupt line instead of the one the PCI configuration names.
+   ; Interrupts. MSI = 0 uses the interrupt line although the adapter and the system have MSI (PCI Express adapters only).
+   ; MSI = 0
+
+   ; Hook this interrupt line instead of the one the PCI configuration names; no MSI then.
    ; IRQ = 18

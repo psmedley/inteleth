@@ -666,7 +666,7 @@ int hw_tx_room(void)
 }
 
 /* ---- receive path: the defer ------------------------------------------------------------------------------------------------ */
-/* At most one ring of frames: the adapter fills the buffers given back meanwhile, and a flood would never let the pass end.
+/* Queues the frames; the defer hands them up afterwards. At most one ring of frames: the adapter fills the buffers given back meanwhile, and a flood would never let the pass end.
  * Returns 1 when it stopped for that reason. */
 static int rx_service(struct e1000_hw *hw)
 {
@@ -701,18 +701,15 @@ static int rx_service(struct e1000_hw *hw)
       else
          stk_rx(g_rxblk[g_rx_next / BUFS_PERBLK].va + (ULONG)(g_rx_next % BUFS_PERBLK) * BUFSZ, len);
       rx_post(g_rx_next);
-      if (++done == RX_BATCH) {                         /* buffers back to the adapter first, then up */
+      if (++done == RX_BATCH) {                         /* buffers back to the adapter */
          done = 0;
          E1000_WRITE_REG(hw, E1000_RDT(0), g_rx_next);
-         stk_deliver();
       }
       if (++g_rx_next == g_rx_n)
          g_rx_next = 0;
    }
-   if (done) {
+   if (done)
       E1000_WRITE_REG(hw, E1000_RDT(0), g_rx_next ? g_rx_next - 1 : g_rx_n - 1);
-      stk_deliver();
-   }
    return n == RX_RING_MAX;
 }
 
@@ -771,6 +768,11 @@ static void int_mask_all(struct e1000_hw *hw)
    card_unlock(fl);
 }
 
+void hw_mask(void)  { int_mask_all(&g_hw); }
+
+/* PCI Express parts only: the PCI and PCI-X ones that announce MSI are known not to do it properly. */
+int hw_msi_ok(void) { return EM_CLASS(&g_hw); }
+
 static void do_reset(struct e1000_hw *hw)
 {
    ULONG fl;
@@ -796,7 +798,6 @@ int hw_service(void)
 {
    struct e1000_hw *hw = &g_hw;
    UCHAR tick, lsc;
-   int   more;
 
    if (!g_hw_ready)
       return 0;
@@ -806,7 +807,6 @@ int hw_service(void)
       if (!g_hw_ready)
          return 0;
    }
-   more = rx_service(hw);
    if (g_n_addr) {
       g_n_addr = 0;
       set_addr(hw);
@@ -828,7 +828,7 @@ int hw_service(void)
       link_check(hw, lsc);
    if (tick)
       housekeeping(hw);
-   return more || g_n_reset;
+   return rx_service(hw) || g_n_reset;                  /* last: nothing slow between it and stk_deliver */
 }
 
 /* ---- interrupt ------------------------------------------------------------------------------------------------------------------ */
@@ -849,8 +849,8 @@ int hw_irq(void)
             g_n_link = 1;
          if (icr & E1000_ICR_RXO)
             g_rxo++;
-         /* from the 82571 on bit 31 says whether this function asserts the line */
-         if (EM_CLASS(hw) ? (icr & E1000_ICR_INT_ASSERTED) != 0 : (icr & g_ims) != 0) {
+         /* from the 82571 on bit 31 says whether this function asserts the line; an MSI is ours alone */
+         if (EM_CLASS(hw) && !g_msi ? (icr & E1000_ICR_INT_ASSERTED) != 0 : (icr & g_ims) != 0) {
             g_last_icr = icr;
             g_int_off  = 1;
             E1000_WRITE_REG(hw, E1000_IMC, 0xffffffff);
@@ -1090,7 +1090,12 @@ int hw_up(void)
    hw->mac.get_link_status = true;
    if (hook_init()) {
       dd_err("no defer", 0);
+      release_hw_control(hw);
       pci_disable_dma();
+      if (g_os.flash && hw->mac.type < e1000_pch_spt)
+         phys_iounmap((void *)g_os.flash, pci_cfg_rd32(0x14) & 0xFFFFFFF0UL, 0x1000UL);
+      phys_iounmap((void *)g_os.mem, g_bar0, BAR0_LEN);
+      g_os.mem = g_os.flash = NULL;
       g_hw_failed = 1;
       return -1;
    }

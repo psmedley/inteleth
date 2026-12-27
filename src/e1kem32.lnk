@@ -6,7 +6,7 @@ format os2 lx physdevice
 name E1KEM32.OS2
 option quiet,map=E1KEM32.map,caseexact,nodefaultlibs,nofarcalls,mixed1632,int,alignment=16
 option modname='E1KEM32'
-option description '@#E1KEM32-OS2:0.2.0#@##1## 24 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet MAC32 driver for OS2TCPIP'
+option description '@#E1KEM32-OS2:0.3.0#@##1## 27 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@Intel PRO/1000 (em, lem) Gigabit Ethernet MAC32 driver for OS2TCPIP'
 import KEE_40                  KEE.40
 import KEE_41                  KEE.41
 import DOSOPEN                 DOSCALLS.70
@@ -19,6 +19,8 @@ import KernAcquireSpinLock     KEE.12
 import KernReleaseSpinLock     KEE.13
 import KernBlock               KEE.30
 import KernWakeup              KEE.31
+import KernVMAlloc             KEE.60
+import KernVMFree              KEE.61
 import KernVMLock              KEE.62
 import _KernSISData            KEE.90
 file obj/mac32hdr.obj

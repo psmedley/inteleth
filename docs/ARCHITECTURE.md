@@ -17,7 +17,8 @@
 
 The template registers `mac32_card` with `\DEV\MAC32$` at INIT and calls `mac32_init` at INITCOMPLETE. That finds the adapter, allocates
 memory and starts it, so the link is usually up when the stack calls `open`. Frames that arrive before are dropped. Without an adapter
-`mac32_init` gives everything back and fails, and the template unregisters the driver.
+`mac32_init` gives everything back and fails, and the template unregisters the driver. The status text can still be read then (MAC32_FAILCALLS):
+its buffer is mapped through KEE, because PROTMAN's services are gone except `log` and `ini_get`.
 
 ## Contexts and locks
 
@@ -31,16 +32,24 @@ memory and starts it, so the link is usually up when the stack calls `open`. Fra
 | other ops | leave a note and arm the defer |
 
 One lock, `card_lock`: interrupts off and a KEE spinlock. It guards the interrupt mask and the transmit ring. The receive ring belongs to
-the defer. The stack is only ever called from the defer, with the lock released. The defer re-enables the adapter's interrupts when it has
+the defer. The stack is only ever called from the defer, with the lock released, and from its top level: `rx_deliver` runs the
+stack's whole input path on what is left of a 4 KB kernel stack. The defer re-enables the adapter's interrupts when it has
 finished; while there is more to do it arms itself again with the adapter still masked.
 
 PROTMAN also holds the kernel's 16-bit driver lock around the defer. That protects the stack's queues, not the adapter: the handler, the timer
 and possibly `transmit` run without it. It also means that a long defer (a reset) holds up 16-bit drivers.
 
+## Interrupt
+
+An adapter of the em class (PCI Express) gets an MSI when MAC32 is 1.1 and ACPI.PSD has a vector, else the line in PCI register 3Ch or `IRQ = n`. The
+adapter is masked around attaching and detaching. While no interrupt has ever arrived the timer looks for causes itself; if it finds eight and still no
+MSI came, the defer goes back to the interrupt line.
+
 ## Receive
 
-256 buffers of 2 KB, the driver's own. The defer copies each frame into a buffer from `rx_get`, calls `rx_deliver` after 16 frames and
-handles at most 256 in one pass. Without a buffer the frame is dropped (`nobuf=`).
+256 buffers of 2 KB, the driver's own. The defer copies each frame into a buffer from `rx_get`, gives the adapter its buffers back,
+and calls `rx_deliver` once, at the end of a pass of at most 256 frames. A link that came up is told before that, a link loss after it, because the
+stack drops frames while the link is down. Without a buffer the frame is dropped (`nobuf=`).
 
 ## Transmit
 

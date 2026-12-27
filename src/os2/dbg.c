@@ -105,7 +105,7 @@ void dd_dev_write(USHORT sfn, ULONG phys, USHORT n)
    (void)sfn;
    if (!n)
       return;
-   va = (UCHAR *)phys_ioremap(phys, n);
+   va = (UCHAR *)xfer_map(phys, n);
    if (!va)
       return;
    dev_lock();
@@ -119,7 +119,7 @@ void dd_dev_write(USHORT sfn, ULONG phys, USHORT n)
          g_cmd[g_cmdn++] = c;
    }
    dev_unlock();
-   phys_iounmap(va, phys, n);
+   xfer_unmap(va);
 }
 
 /* ---- status text --------------------------------------------------------------------- */
@@ -173,7 +173,9 @@ static void build_status(void)
    ps("LASTERR="); ps(g_last_err_txt); ps(" "); ph(g_last_err, 8); nl();
    hw_status();
    stk_status();
-   ps("IRQ="); pd(g_pci_irq); ps(" INTx"); ps(g_irq_hooked ? " hooked" : " NOT-HOOKED");
+   ps("IRQ=");
+   if (g_msi) ps("MSI"); else { pd(g_pci_irq); ps(" INTx"); }
+   ps(g_irq_hooked ? " hooked" : " NOT-HOOKED");
    ps(" count="); pd(g_irq_count); ps(" notours="); pd(g_irq_spurious); ps(" timer="); pd(g_tmr_ticks); ps("/"); pd(g_tmr_found);
    nl();
    ps("CODE32="); ph(g_cs32_start, 8); ps("+"); ph(g_cs32_len, 6); ps(" DATA32="); ph(g_ds32_start, 8); ps("+");
@@ -197,10 +199,10 @@ USHORT dd_dev_read(USHORT sfn, ULONG phys, USHORT n)
    if (k > n)
       k = n;
    if (k) {
-      va = (UCHAR *)phys_ioremap(phys, k);
+      va = (UCHAR *)xfer_map(phys, k);
       if (va) {
          rt_movmem(va, g_txt + g_tpos, k);
-         phys_iounmap(va, phys, k);
+         xfer_unmap(va);
          g_tpos = (USHORT)(g_tpos + k);
       } else
          k = 0;

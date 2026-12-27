@@ -3,7 +3,7 @@
  * mac32.c - the driver as a MAC32 MAC: mac32_card and its calls, PROTOCOL.INI, the defer, frames to and from the stack,
  * and the device's own requests. It takes the place of the NDIS build's ndis.c, strat.c and all 16-bit code.
  *
- * Who runs where (src/mac32/mac32.h, Notes, draft 0.4):
+ * Who runs where (src/mac32/mac32.h, Notes, draft 0.6):
  *   mac32_init                 INITCOMPLETE, task time: the whole bring-up; delays may block
  *   mac_isr, mac_timer         interrupt time: card_lock, svc->defer and svc->log only
  *   mac_defer                  task time, one pass at a time (g_indefer): receive, link, filters, resets, tx_ready. The only
@@ -40,6 +40,8 @@ static ULONG  g_told_speed;
 
 /* ---- interrupt, timer, defer --------------------------------------------------------------------------------- */
 USHORT g_irq_hooked, g_tmr_hooked;
+UCHAR  g_msi;
+static volatile UCHAR g_msi_dead;               /* it never came: go back to the interrupt line */
 ULONG  g_irq_count, g_irq_spurious, g_hook_runs, g_tmr_ticks, g_tmr_found;
 static unsigned g_defid;
 static UCHAR  g_hook_ok, g_indefer, g_again;    /* the last two under card_lock */
@@ -64,6 +66,8 @@ static int MAC32_CALL mac_isr(struct mac32 *m)
    return 1;
 }
 
+#define MSI_TRIES 8                             /* causes found by the timer before an MSI counts as dead */
+
 /* Every 32 ms, interrupt time: housekeeping once a second; a second chance for a send that waits for room (the 82547's FIFO
  * drains without an interrupt); polling as long as no interrupt has ever arrived. */
 static void MAC32_CALL mac_timer(struct mac32 *m)
@@ -83,11 +87,48 @@ static void MAC32_CALL mac_timer(struct mac32 *m)
       hook_arm();
    if (!g_irq_count && hw_irq()) {
       g_tmr_found++;
+      if (g_msi && g_tmr_found >= MSI_TRIES && !g_irq_spurious)
+         g_msi_dead = 1;
       hook_arm();
    }
 }
 
-/* One pass per run. The adapter stays masked, and the defer is armed again, while there is more to do. */
+/* The interrupt line the PCI configuration names, or PROTOCOL.INI's IRQ = n */
+static int line_hook(void)
+{
+   if (g_pci_irq == 0 || g_pci_irq == 0xFF || SVC->irq_attach(M, g_pci_irq, mac_isr) != 0)
+      return -1;
+   g_irq_hooked = 1;
+   return 0;
+}
+
+/* From the defer. The adapter is masked around irq_detach and irq_attach; the end of the defer unmasks it. */
+static void msi_give_up(void)
+{
+   g_msi_dead = 0;
+   if (!g_msi || g_irq_count)
+      return;
+   hw_mask();
+   SVC->irq_detach(M);
+   g_msi        = 0;
+   g_irq_hooked = 0;
+   dd_err(line_hook() ? "MSI never came, and no interrupt line: polling" : "MSI never came, interrupt line instead", g_pci_irq);
+}
+
+/* Frames that came before a link loss must reach the stack before it hears of the loss, and those after a link comes up only
+ * after: it drops what it gets while the link is down. */
+static void tell_link(struct mac32 *m)
+{
+   if (g_open && (g_retell || g_told_up != (UCHAR)(g_link_speed != 0) || g_told_speed != g_link_speed)) {
+      g_retell     = 0;                         /* before the values: an open meanwhile sets it again */
+      g_told_speed = g_link_speed;
+      g_told_up    = (UCHAR)(g_link_speed != 0);
+      m->svc->link(m, g_told_up, (uint64_t)g_told_speed * 1000000UL);
+   }
+}
+
+/* One pass per run. The adapter stays masked, and the defer is armed again, while there is more to do. rx_deliver runs the
+ * stack's whole input path on this thread's 4 KB kernel stack, so it is called from here, once per pass, not from deep inside. */
 static void MAC32_CALL mac_defer(struct mac32 *m)
 {
    ULONG fl;
@@ -104,14 +145,13 @@ static void MAC32_CALL mac_defer(struct mac32 *m)
    card_unlock(fl);
    g_hook_runs++;
 
+   if (g_msi_dead)
+      msi_give_up();
    more = hw_service();
-
-   if (g_open && (g_retell || g_told_up != (UCHAR)(g_link_speed != 0) || g_told_speed != g_link_speed)) {
-      g_retell     = 0;                         /* before the values: an open meanwhile sets it again */
-      g_told_speed = g_link_speed;
-      g_told_up    = (UCHAR)(g_link_speed != 0);
-      m->svc->link(m, g_told_up, (uint64_t)g_told_speed * 1000000UL);
-   }
+   if (g_link_speed)
+      tell_link(m);
+   stk_deliver();
+   tell_link(m);
    fl   = card_lock();
    room = hw_tx_room();
    card_unlock(fl);
@@ -137,14 +177,18 @@ int hook_init(void)
    return g_hook_ok ? 0 : -1;
 }
 
+/* The adapter is masked: MSI if the adapter, MAC32 and ACPI.PSD have it, else the line. */
 int irq_hook(void)
 {
    if (g_cfg_irq)
       g_pci_irq = (UCHAR)g_cfg_irq;
-   if (g_pci_irq == 0 || g_pci_irq == 0xFF || SVC->irq_attach(M, g_pci_irq, mac_isr) != 0)
-      return -1;
-   g_irq_hooked = 1;
-   return 0;
+   else if (g_cfg_msi && hw_msi_ok() && MAC32_HAS(M, irq_attach_msi) &&
+            SVC->irq_attach_msi(M, g_pci_bdf, mac_isr) == 0) {
+      g_msi        = 1;
+      g_irq_hooked = 1;
+      return 0;
+   }
+   return line_hook();
 }
 
 int timer_hook(void)
@@ -233,6 +277,7 @@ static int wanted(const UCHAR *d)
    return 0;
 }
 
+/* The receive counters are added to by the defer alone, one pass at a time, so they need no lock. */
 void stk_rx(const UCHAR *d, USHORT len)
 {
    void *h, *p;
@@ -376,9 +421,9 @@ static void MAC32_CALL mac_poll(struct mac32 *m)
 /* ---- PROTOCOL.INI ----------------------------------------------------------------------------------------------------------- */
 UCHAR  g_cfgmac;
 UCHAR  g_mymac[6];
-USHORT g_cfg_adapter = 1, g_cfg_speed, g_cfg_duplex = 2, g_cfg_fc = 3, g_cfg_irq;
+USHORT g_cfg_adapter = 1, g_cfg_speed, g_cfg_duplex = 2, g_cfg_fc = 3, g_cfg_irq, g_cfg_msi = 1;
 
-/* A keyword's value without quotes, blanks and a trailing comment: the interface does not say whether ini_get removes them.
+/* A keyword's value without quotes, blanks and a trailing comment. Since 1.1 mac32.h promises there are none.
    Returns its length, or -1 without the keyword. */
 static int ini_str(const char *key, char *out, int size)
 {
@@ -425,6 +470,7 @@ static void ini_read(void)
    g_cfg_adapter = ini_num("ADAPTER", 1, 1, MAX_ADAPTERS);
    g_cfg_fc      = ini_num("FLOWCONTROL", 3, 0, 3);
    g_cfg_irq     = ini_num("IRQ", 0, 1, 254);
+   g_cfg_msi     = ini_num("MSI", 1, 0, 1);
    g_cfg_speed   = ini_num("SPEED", 0, 0, 1000);
    if (g_cfg_speed && g_cfg_speed != 10 && g_cfg_speed != 100 && g_cfg_speed != 1000) {
       SVC->log(M, DRV_NAME ": SPEED is not 10, 100 or 1000: all offered");
@@ -497,14 +543,15 @@ int MAC32_CALL mac32_init(struct mac32 *m, const char *args)
       return 1;
    }
    dd_step(4);
-   m->svc->log(m, DRV_NAME ": " DRV_VERSION " %s, IRQ %u, %02x-%02x-%02x-%02x-%02x-%02x",
-               hw_match(g_pci_ven, g_pci_dev), (unsigned)g_pci_irq, m->cur_addr[0], m->cur_addr[1], m->cur_addr[2],
+   m->svc->log(m, DRV_NAME ": " DRV_VERSION " %s, %s %u, %02x-%02x-%02x-%02x-%02x-%02x",
+               hw_match(g_pci_ven, g_pci_dev), g_msi ? "MSI, line was" : "IRQ", (unsigned)g_pci_irq, m->cur_addr[0], m->cur_addr[1], m->cur_addr[2],
                m->cur_addr[3], m->cur_addr[4], m->cur_addr[5]);
    return 0;
 }
 
 /* ---- the device: \DEV\E1KEM$ ----------------------------------------------------------------------------------------------------------
- * READ and WRITE carry a physical address, so they need none of the 16:16 pointers the template leaves unconverted. */
+ * READ and WRITE carry a physical address, so they need none of the 16:16 pointers the template leaves unconverted.
+ * Requests come after a failed mac32_init too (MAC32_FAILCALLS): only svc->log and ini_get may be used then. */
 unsigned MAC32_CALL mac32_strategy(struct mac32 *m, void *rp)
 {
    RP_RW *rw = (RP_RW *)rp;

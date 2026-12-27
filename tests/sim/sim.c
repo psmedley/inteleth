@@ -6,9 +6,10 @@
  * services it imports, plays CONFIG.SYS (INIT, INITCOMPLETE), PROTMAN (\\DEV\\MAC32$, struct mac32_svc) and the stack, and
  * exchanges frames with tests/sim/peer.py. Runs at CPL 0 throughout, on one CPU, without paging.
  *
- * It stops the test when the driver breaks a rule of the MAC32 draft 0.4: a call into the stack at interrupt time or with a
+ * It stops the test when the driver breaks a rule of the MAC32 draft 0.6: a call into the stack at interrupt time or with a
  * spinlock held, a spinlock taken twice or with interrupts on, an interrupt handler that leaves the card unmasked, more than
- * 16 frames without rx_deliver.
+ * 256 frames without rx_deliver, irq_attach_msi or irq_detach with the card unmasked, a service of 1.1 used on a PROTMAN of
+ * 1.0, any service but log and ini_get after a failed mac32_init. MSIs are real: from the emulated card to the local APIC.
  */
 #include "../../src/mac32/mac32.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
@@ -70,6 +71,9 @@ static u16 drv_ds, drv_cs;
 static struct mac32 *card; static u32 bar0;
 static int (*irq_fn[16])(struct mac32 *); static void (*tmr_fn)(struct mac32 *); static u32 tmr_ms;
 static void (*defer_fn)(struct mac32 *); static volatile u32 defer_armed; static u32 defer_runs;
+static u32 msi_loc, msis; static int msi_mode, msi_on, gone, is_open;   /* msi_mode: 0 none, 1 works, 2 never arrives */
+#define LAPIC(o) (*(volatile u32 *)(0xFEE00000u + (o)))
+#define MSI_NO 15                                /* vector 47 */
 static u32 irqs_ours, irqs_not; static volatile int in_int, spin; static u32 last_poll;
 struct regs { u32 gs, fs, es, ds, edi, esi, ebp, esp, ebx, edx, ecx, eax, no, eip, cs, efl; };
 
@@ -88,14 +92,15 @@ void isr_c(struct regs *r)
       if ((ticks & 31) == 0) { MS = ticks; if (tmr_fn) tmr_fn(card); }
    } else {
       if (irq_fn[no]) {
-         sti();                                  /* a shared handler is called with interrupts on */
+         if (msi_on) { if (no != MSI_NO) die("interrupt %d with MSI on", no); msis++; }
+         else sti();                             /* a shared handler is called with interrupts on, an MSI's need not be */
          int ours = irq_fn[no](card);
          cli();
          if (ours) { irqs_ours++; if (*(volatile u32 *)(bar0 + 0xD0)) die("handler left the card unmasked: IMS %x", *(volatile u32 *)(bar0 + 0xD0)); }
          else irqs_not++;
       }
-      if (no >= 8) outb(0xA0, 0x20);
-      outb(0x20, 0x20);
+      if (msi_on && no == MSI_NO) LAPIC(0xB0) = 0;
+      else { if (no >= 8) outb(0xA0, 0x20); outb(0x20, 0x20); }
    }
    in_int--;
 }
@@ -103,7 +108,7 @@ void isr_c(struct regs *r)
 static void hooks(void)
 {
    while (defer_armed) { defer_armed = 0; defer_runs++; defer_fn(card); }
-   if (card && card->ops->poll && ticks - last_poll >= 1000) { last_poll = ticks; card->ops->poll(card); }
+   if (card && is_open && card->ops->poll && ticks - last_poll >= 1000) { last_poll = ticks; card->ops->poll(card); }
 }
 static void delay_ms(u32 n) { u32 t = ticks; sti(); while (ticks - t < n) { hooks(); asm("hlt"); } }
 
@@ -142,6 +147,9 @@ static int kee_wakeup(void) { return 0; }
 static void kee_spinalloc(u32 *l) { *l = 0xFF; }
 static void kee_spinacq(u32 *l) { if (*l != 0xFF) die("spinlock not free or not allocated: %x", *l); if (eflags() & 0x200) die("spinlock taken with interrupts on"); *l = 0xFF0000FF; spin++; }
 static void kee_spinrel(u32 *l) { if (*l != 0xFF0000FF) die("spinlock released twice"); *l = 0xFF; spin--; }
+static u32 kmaps;
+static int kee_vmalloc(u32 n, u32 fl, u32 *va, u32 *ph, void *sel) { (void)sel; if (in_int || spin) die("KernVMAlloc at the wrong time"); if (fl != 0x10 || (n & 4095) || (*ph & 4095)) die("KernVMAlloc"); *va = *ph; kmaps++; return 0; }
+static int kee_vmfree(u32 va) { if (va & 4095) die("KernVMFree"); kmaps--; return 0; }
 static int kee_lock(u32 fl, void *l, u32 sz, void *lk, void *pl, u32 *n) { (void)fl; (void)lk; (void)pl; (void)n; pr("SIM: lock %x+%x\n", l, sz); return 0; }
 
 /* ---- DevHlp: the template uses VirtToLin only ---- */
@@ -167,10 +175,10 @@ static u16 strat(u8 cmd)
 /* ===== PROTMAN: struct mac32_svc ===== */
 static const char *ini; static u32 inilen; static u32 unregistered;
 static void stk(const char *f) { if (in_int) die("%s at interrupt time", f); if (spin) die("%s with a spinlock held", f); if (!(eflags() & 0x200)) die("%s with interrupts off", f); }
-static void task(const char *f) { if (in_int || spin) die("%s at the wrong time", f); }
+static void task(const char *f) { if (gone) die("%s after a failed mac32_init", f); if (in_int || spin) die("%s at the wrong time", f); }
 
 /* the stack's buffers: 1514 bytes and a guard */
-#define NBUF 64
+#define NBUF 300
 static struct buf { u8 d[1514]; u8 guard[22]; u32 st, len; } bufs[NBUF];
 static u32 starve, queued, qh[NBUF], maxbatch;
 static void rx_frame(u8 *d, u32 n);
@@ -185,7 +193,7 @@ static void s_rx_put(struct mac32 *m, void *h, unsigned len)
    struct buf *b = h; (void)m; stk("rx_put");
    if (b < bufs || b >= bufs + NBUF || b->st != 1 || len < 14 || len > 1514) die("rx_put");
    for (int i = 0; i < 22; i++) if (b->guard[i] != 0xAA) die("a receive buffer was overrun");
-   b->st = 2; b->len = len; qh[queued++] = b - bufs; if (queued > maxbatch) maxbatch = queued; if (queued > 16) die("more than 16 frames without rx_deliver");
+   b->st = 2; b->len = len; qh[queued++] = b - bufs; if (queued > maxbatch) maxbatch = queued; if (queued > 256) die("more than 256 frames without rx_deliver");
 }
 static void s_rx_free(struct mac32 *m, void *h) { (void)m; stk("rx_free"); ((struct buf *)h)->st = 0; }
 static void s_rx_deliver(struct mac32 *m)
@@ -231,12 +239,18 @@ static void s_log(struct mac32 *m, const char *f, ...)
    }
    lc('\n');
 }
-static void s_unregister(struct mac32 *m) { (void)m; unregistered++; for (int i = 0; i < 16; i++) irq_fn[i] = NULL; tmr_fn = NULL; defer_fn = NULL; }
+static void s_unregister(struct mac32 *m) { (void)m; unregistered++; gone = 1; for (int i = 0; i < 16; i++) irq_fn[i] = NULL; tmr_fn = NULL; defer_fn = NULL; }
 
 static void outl(u16 p, u32 v) { asm volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static u32 inl(u16 p) { u32 v; asm volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }
 static u32 cfg(u32 loc, u32 reg) { outl(0xCF8, 0x80000000u | loc << 8 | (reg & 0xFC)); return inl(0xCFC); }
 static u32 devs[64][2], ndevs;
+static int s_pci_next(struct mac32 *m, uint32_t *loc, uint32_t *id)
+{
+   (void)m; task("pci_next");
+   for (u32 l = *loc + 1; l < 0x400; l++) { u32 v = cfg(l, 0); if ((v & 0xffff) != 0xffff) { if (ndevs < 64) { devs[ndevs][0] = v; devs[ndevs++][1] = l; } *loc = l; *id = v; return 0; } }
+   return -1;
+}
 static int s_pci_find(struct mac32 *m, unsigned v, unsigned d, unsigned ix, uint32_t *loc)
 {
    (void)m; task("pci_find");
@@ -255,8 +269,25 @@ static int s_pci_write(struct mac32 *m, uint32_t loc, unsigned reg, unsigned siz
    if (size == 4) outl(0xCFC, val); else if (size == 2) asm volatile("outw %w0,%1"::"a"(val),"Nd"((u16)(0xCFC + (reg & 2)))); else die("pci_write size %d", size);
    return 0;
 }
+static void cfgw(u32 loc, u32 reg, u32 v) { outl(0xCF8, 0x80000000u | loc << 8 | (reg & 0xFC)); outl(0xCFC, v); }
+static void masked(u32 loc, const char *f) { u32 b = cfg(loc, 0x10) & ~15u; if (*(volatile u32 *)(b + 0xD0)) die("%s with the card unmasked: IMS %x", f, *(volatile u32 *)(b + 0xD0)); }
+static u32 msicap(u32 loc) { u32 c = cfg(loc, 0x34) & 0xFC; while (c && (cfg(loc, c) & 0xFF) != 5) c = (cfg(loc, c) >> 8) & 0xFC; return c; }
+static int s_irq_attach_msi(struct mac32 *m, uint32_t loc, int (*fn)(struct mac32 *))
+{
+   (void)m; task("irq_attach_msi"); masked(loc, "irq_attach_msi"); u32 c = msicap(loc);
+   if (!msi_mode || !c) { pr("SIM: no MSI\n"); return -1; }
+   msi_loc = loc; irq_fn[MSI_NO] = fn; msi_on = 1; cfgw(loc, 4, cfg(loc, 4) | 0x400);
+   if (msi_mode == 1) {
+      u32 v = cfg(loc, c); LAPIC(0xF0) |= 0x100; cfgw(loc, c + 4, 0xFEE00000u);
+      if (v & 0x800000) { cfgw(loc, c + 8, 0); cfgw(loc, c + 12, 32 + MSI_NO); } else cfgw(loc, c + 8, 32 + MSI_NO);
+      cfgw(loc, c, v | 0x10000);
+   }
+   pr("SIM: irq_attach_msi, mode %d\n", msi_mode); return 0;
+}
 static int s_irq_attach(struct mac32 *m, unsigned irq, int (*fn)(struct mac32 *)) { (void)m; task("irq_attach"); if (irq > 15) return -1; irq_fn[irq] = fn; irq_enable(irq, 1); if (irq > 7) irq_enable(2, 1); pr("SIM: irq_attach %d\n", irq); return 0; }
-static void s_irq_detach(struct mac32 *m) { (void)m; task("irq_detach"); for (int i = 1; i < 16; i++) if (irq_fn[i]) { irq_enable(i, 0); irq_fn[i] = NULL; } }
+static void s_irq_detach(struct mac32 *m) { (void)m; task("irq_detach"); if (bar0 && *(volatile u32 *)(bar0 + 0xD0)) die("irq_detach with the card unmasked");
+   if (msi_on) { u32 c = msicap(msi_loc); cfgw(msi_loc, c, cfg(msi_loc, c) & ~0x10000u); cfgw(msi_loc, 4, cfg(msi_loc, 4) & ~0x400u); irq_fn[MSI_NO] = NULL; msi_on = 0; pr("SIM: MSI off\n"); return; }
+   for (int i = 1; i < 16; i++) if (irq_fn[i]) { irq_enable(i, 0); irq_fn[i] = NULL; } }
 static int s_defer_add(struct mac32 *m, void (*fn)(struct mac32 *), unsigned *id) { (void)m; task("defer_add"); defer_fn = fn; *id = 3; return 0; }
 static void s_defer(struct mac32 *m, unsigned id) { (void)m; if (id != 3) die("defer id"); defer_armed = 1; }
 static int s_timer(struct mac32 *m, unsigned ms, void (*fn)(struct mac32 *)) { (void)m; tmr_ms = ms; tmr_fn = ms ? fn : NULL; return 0; }
@@ -266,9 +297,10 @@ static void s_dma_free(struct mac32 *m, void *p, unsigned size) { (void)m; (void
 static u32 maps;
 static void *s_mmio_map(struct mac32 *m, uint32_t ph, unsigned size) { (void)m; (void)size; task("mmio_map"); maps++; return (void *)ph; }
 static void s_mmio_unmap(struct mac32 *m, void *p, unsigned size) { (void)m; (void)p; (void)size; task("mmio_unmap"); maps--; }
-static const struct mac32_svc svc = { sizeof(svc), MAC32_VERSION, s_rx_get, s_rx_put, s_rx_free, s_rx_deliver, s_tx_ready, s_link, s_get_filter,
+static struct mac32_svc svc = { sizeof(svc), MAC32_VERSION, s_rx_get, s_rx_put, s_rx_free, s_rx_deliver, s_tx_ready, s_link, s_get_filter,
    s_get_mclist, s_ini_get, s_log, s_unregister, s_pci_find, s_pci_read, s_pci_write, s_irq_attach, s_irq_detach, s_defer_add, s_defer, s_timer,
-   s_dma_alloc, s_dma_free, s_mmio_map, s_mmio_unmap };
+   s_dma_alloc, s_dma_free, s_mmio_map, s_mmio_unmap, s_pci_next, s_irq_attach_msi };
+static int s_not10() { die("a service of 1.1 on a PROTMAN of 1.0"); return 0; }
 
 /* ---- the 16-bit API the template calls at INIT ---- */
 static u32 A32(u8 *a, int o) { return *(u32 *)(a + o); }
@@ -300,7 +332,7 @@ static u32 kee_addr(u32 o)
    switch (o) {
    case 10: return (u32)kee_spinalloc; case 12: return (u32)kee_spinacq; case 13: return (u32)kee_spinrel;
    case 30: return (u32)kee_block; case 31: return (u32)kee_wakeup; case 40: return (u32)kee_to16; case 41: return (u32)kee_to32;
-   case 62: return (u32)kee_lock; case 90: return (u32)sis;
+   case 60: return (u32)kee_vmalloc; case 61: return (u32)kee_vmfree; case 62: return (u32)kee_lock; case 90: return (u32)sis;
    }
    die("KEE.%d", o); return 0;
 }
@@ -501,6 +533,8 @@ int main(u32 *mb)
    if (mb[5] < 2) die("need two modules: driver, PROTOCOL.INI");
    ini = (const char *)mod[4]; inilen = mod[5] - mod[4];
    load((u8 *)mod[0]);
+   if (arg(cmd, "svc10")) { svc.size = 100; svc.version = 0x100; svc.pci_next = (void *)s_not10; svc.irq_attach_msi = (void *)s_not10; }
+   msi_mode = arg(cmd, "msidead") ? 2 : arg(cmd, "nomsi") ? 0 : 1;
    sti();
 
    memcpy(sim16_data + 0x80, "E1KEM32.OS2\0", 14); *(u32 *)(RP + 18) = (SIMDS << 16) | 0x80; *(u32 *)(RP + 14) = (SIMCS << 16) | off_devhlp;
@@ -508,25 +542,29 @@ int main(u32 *mb)
    #define FILL() { u32 sp; asm volatile("movl %%esp,%0" : "=r"(sp)); cli(); memset(simstack, 0x5A, sp - (u32)simstack - 128); sti(); }
    #define USED(w) { for (i = 0; i < 65536 && simstack[i] == 0x5A; i++) ; pr("SIM: stack used " w ": %d bytes\n", 65536 - 16 - i); }
    FILL(); i = strat(0x1F); check(i == 0x100, "INITCOMPLETE"); USED("by bring-up");
-   if (arg(cmd, "noadapter")) { check(unregistered == 1 && !dmalive && !maps && strat(4) == 0x810C, "without an adapter: unregistered, nothing left behind"); quit(!fails); }
+   if (arg(cmd, "noadapter")) { check(unregistered == 1 && !dmalive && !maps, "without an adapter: unregistered, nothing left behind"); status();
+      check(is("LASTERR=", "no supported"), "the status text can be read and says why"); check(!kmaps, "its buffers are unmapped");
+      memcpy(sim16_data + 0x100, "reset\r\nr 00008\r\n", 16); *(u32 *)(RP + 14) = (u32)sim16_data + 0x100; *(u16 *)(RP + 18) = 16; *(u16 *)(RP + 24) = 4; check(strat(8) == 0x100, "a command does no harm");
+      check(strat(0x1C) == 0x100, "SHUTDOWN"); quit(!fails); }
    check(!unregistered && card->max_frame == 1514 && card->media == MAC32_MEDIA_ETHER, "mac32_init");
    bar0 = cfg(devs[0][1], 0); for (i = 0; i < ndevs; i++) if ((devs[i][0] & 0xffff) == 0x8086) { u32 id = devs[i][0] >> 16; if (id == 0x100E || id == 0x100C || id == 0x100F || id == 0x10D3) bar0 = cfg(devs[i][1], 0x10) & ~15u; }
    memcpy(mymac, card->cur_addr, 6);
    status(); check(is("STATE=", "10 READY"), "adapter ready"); if (fails) quit(0);
    delay_ms(300); check(!links && !frames, "nothing reaches the stack before open");
-   filter = 3; check(card->ops->open(card) == 0, "open"); card->ops->set_rx_mode(card);
+   filter = 3; check(card->ops->open(card) == 0, "open"); is_open = 1; card->ops->set_rx_mode(card);
    { u32 t = ticks; while (!link_up && ticks - t < 15000) delay_ms(100); pr("SIM: link after %d ms\n", ticks - t); }
    check(link_up && link_bps == 1000000000, "link told: up, 1 Gbit/s"); delay_ms(1200);
    FILL();
    if (arg(cmd, "basic")) {
-      static u8 f[1600]; u32 k, ok = 1; const char *want = arg(cmd, "expect=");
+      static u8 f[1600]; u32 k, ok = 1;
       for (k = 0; k < 40 && ok; k++) { mk(f, peer, 'E', k, 60 + 36 * k); last_type = 0; rx_bad = 0; ok = !transmit(f, 60 + 36 * k) && waitfor(&last_type, 'e', 2000) && !rx_bad; }
       check(ok, "echo"); status();
-      if (want) { u32 q = 0; for (char *p = text; *p && !q; p++) { const char *a = want; char *b = p; while (*a && *a != ',' && *a == *b) a++, b++; if (!*a || *a == ',') q = 1; } check(q, want); }
    } else
       tests(arg(cmd, "linktest") != 0);
+   { const char *want = arg(cmd, "expect="); status(); if (msi_mode == 2 && !arg(cmd, "svc10")) check(!msi_on && irqs_ours > 0, "interrupts on the line after the dead MSI");
+      if (want) { u32 q = 0; for (char *p = text; *p && !q; p++) { const char *a = want; char *b = p; while (*a && *a != ',' && *a == *b) a++, b++; if (!*a || *a == ',') q = 1; } check(q, want); } }
    USED("while running, harness included"); status();
-   pr("SIM: irqs %d not-ours %d defers %d frames %d\n", irqs_ours, irqs_not, defer_runs, frames);
+   pr("SIM: irqs %d (MSI %d) not-ours %d defers %d frames %d, largest batch %d\n", irqs_ours, msis, irqs_not, defer_runs, frames, maxbatch);
    check(strat(0x10) == 0x8103, "an IOCtl is refused");
    check(strat(0x1C) == 0x100, "SHUTDOWN"); i = irqs_ours; delay_ms(200); check(i == irqs_ours && !tmr_fn, "silent after it");
    quit(!fails); return 0;
