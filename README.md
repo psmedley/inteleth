@@ -4,8 +4,9 @@ An NDIS 2.0.1 MAC driver for the Intel gigabit adapters that FreeBSD drives with
 comes from the [iwlwifi driver](https://github.com/psmedley/iwlwifi) (mixed 16/32-bit LX physical device driver, Open Watcom,
 no IBM DDK); the adapter side is FreeBSD's Intel shared code, compiled unmodified. There is no GenMAC interface.
 
-> **Status: 0.1.2, not yet run on a real adapter.** 0.1.0 works on OS/2 in VirtualBox (82540EM, 2 processors): an 856 MB receive run
-> without a lost frame, and recovery after a reset. Bulk sending and cable unplug are still to be tested there. The binary also
+> **Status: 0.1.2 works on a real I219-V** (8086:15B8) with MSI: file transfers at about 60 MB/s, on a machine that managed about 1.5 MB/s
+> before, and no lost frame. 0.1.0 works in VirtualBox (82540EM, 2 processors): 856 MB received without a loss, and recovery after a
+> reset. Cable unplug and long runs are still to be tested on OS/2. The binary also
 > passes `tests/sim`, which runs `E1000EM.OS2` under QEMU against emulated 82540EM, 82544GC, 82545EM and 82574L adapters with OS/2's
 > services imitated. Keep a CONFIG.SYS you can go back to. [docs/TESTING.md](docs/TESTING.md) says what was and was not covered.
 
@@ -18,7 +19,8 @@ no IBM DDK); the adapter side is FreeBSD's Intel shared code, compiled unmodifie
 | em | 82574 | 82574L tested in emulation |
 | em | 82571, 82572, 82573, 82583, 80003ES2LAN | built, untested |
 | em | ICH8, ICH9, ICH10 (82566, 82567, 82562) | built, untested |
-| em | 82577, 82578, 82579, I217, I218, I219 | built, untested |
+| em | I219 | I219-V (8086:15B8) works on OS/2 on a real machine; the other I219 untested |
+| em | 82577, 82578, 82579, I217, I218 | built, untested |
 
 `src/em/em_ids.c` is the full list of PCI ids. The igb class (82575, 82576, 82580, I350, I210, I211) is not included; see
 [docs/NEXT.md](docs/NEXT.md).

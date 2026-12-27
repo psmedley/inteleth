@@ -21,17 +21,20 @@ and in further runs: no adapter, polling with a dead interrupt line, choice of t
 | Date | Version | Machine | Result |
 |---|---|---|---|
 | 24 Dec 2026 | 0.1.0 | VirtualBox with 2 processors, PRO/1000 MT Desktop (82540EM), INTx on IRQ 19 | 608430 frames / 856 MB received, none lost or damaged, all buffers returned; 93775 frames sent, nearly all small; `echo reset` recovers; Resource Manager registration succeeds |
+| 27 Dec 2026 | 0.1.2 | Lenovo PC (subsystem 17AA:3111), I219-V 8086:15B8, MSI | 112161 frames / 145 MB received (HTTPS from a server in the same rack), 135269 frames / 160 MB sent (Samba); none lost, damaged or refused, no reset; 27531 interrupts, none missed. About 60 MB/s as the user measured it, about 1.5 MB/s before with an earlier set-up (driver not recorded) |
+
+What limits the 60 MB/s is not known. The transmit ring was never full and no receive buffer was missing; HTTPS, Samba and the disk all take their share.
 
 ## What has not
 
-* any real adapter
-* on OS/2: bulk sending (large frames), also while receiving on more than one CPU; cable out and in
-* MSI through ACPI.PSD (code taken over from iwlwifi; the harness has no PSD, and the 82540EM does not use MSI)
+* any real adapter but one I219-V
+* on OS/2: bulk sending while receiving on more than one CPU; cable out and in; runs longer than some minutes
+* MSI through ACPI.PSD on any other machine (the harness has no PSD, and the 82540EM does not use MSI)
 * shared interrupt lines
-* every family other than the four above, in particular **all ICH and PCH parts** (82566 to I219): their PHY and flash access
+* every family other than the four above, in particular **all ICH and PCH parts but that I219-V** (82566 to I219): their PHY and flash access
   depends on hardware QEMU does not have
 * real link negotiation, 10/100 Mbit/s and half duplex, fiber, and the errata workarounds
-* throughput
+* throughput without a file protocol and a disk in the way
 
 ## First run on a machine
 
@@ -63,7 +66,7 @@ Choose *Intel PRO/1000 MT Desktop (82540EM)*. Compared with QEMU (from reading V
 
 ## I219-V
 
-Untested code path. Before installing, note the PCI id (`8086:....`). If the link does not come up, compare a cold power-on with a
+8086:15B8 works (see above); the others are untested. If the link does not come up, compare a cold power-on with a
 restart from another operating system: the PHY is shared with the Management Engine and can be left in a low-power state.
 If `IRQ= count=` stays 0, try `MSI = 0`. `LASTERR=BAR0 is above 4 GB` means the BIOS must be set to keep PCI devices below 4 GB
 ("Above 4G Decoding" off).
