@@ -2,7 +2,15 @@
 
 ## What has been tested
 
-**Nothing on OS/2 by this project yet.** The adapter code is the same as in the NDIS driver on `main`, which works on OS/2 in VirtualBox (82540EM).
+### On OS/2
+
+| Date | Version | Machine | Result |
+|---|---|---|---|
+| 28 Dec 2026 | 0.3.0 | Lenovo PC (subsystem 17AA:3111), I219-V 8086:15B8, MSI through `irq_attach_msi` | first boot, about 13 minutes: 103395 frames / 144 MB received, 35345 frames / 13 MB sent; none lost, damaged or refused, no reset; 21805 interrupts, none missed. OS2TCPIP version, number of CPUs and speed not recorded |
+
+The adapter code is the same as in the NDIS driver on `main`, which works on the same machine and in VirtualBox (82540EM).
+
+### In emulation
 
 `tests/sim/run.sh` boots a small kernel in QEMU that loads the built `E1KEM32.OS2`, applies its LX fixups, provides the KEE, DevHlp and
 16-bit DOSCALLS services it uses, and plays CONFIG.SYS, PROTMAN's MAC32$ and the stack. These are imitations written from the draft, not
@@ -28,9 +36,9 @@ Drivers broken on purpose were each caught.
 
 ## What has not
 
-* OS2TCPIP's real PROTMAN.OS2 and AFINETK.SYS; the kernel's own context hooks, spinlocks and interrupt handling
+* on OS/2: bulk sending, cable out and in, a reset, a warm restart, the interrupt line instead of MSI, runs longer than some minutes
 * **two CPUs**: the harness has one, and the MAC32 guide asks for a run on two after every change to locking
-* any real adapter; shared interrupt lines; every family other than the four above, in particular **all ICH and PCH parts** (82566 to I219)
+* any real adapter but one I219-V; shared interrupt lines; every family other than the four above, in particular **all ICH and PCH parts but that I219-V** (82566 to I219)
 * real link negotiation, 10/100 Mbit/s and half duplex, fiber, and the errata workarounds; throughput
 
 ## First run on a machine
@@ -67,7 +75,7 @@ Choose *Intel PRO/1000 MT Desktop (82540EM)*. Compared with QEMU (from reading V
 
 ## I219-V
 
-Untested code path. With OS2TCPIP 1.0.0.17 it asks for an MSI; nobody has seen MAC32's MSI on real hardware yet, so please report the `IRQ=` line.
+8086:15B8 works, with MSI (OS2TCPIP 1.0.0.17 or later); the others are untested.
 If `count=` stays 0 with traffic, try `MSI = 0`, then `IRQ = n`. If the link does not come up, compare a cold power-on
 with a restart from another operating system: the PHY is shared with the Management Engine. `LASTERR=BAR0 is above 4 GB` means the BIOS must keep
-PCI devices below 4 GB ("Above 4G Decoding" off). Try this machine with `main` first: it is the better-tested driver.
+PCI devices below 4 GB ("Above 4G Decoding" off).

@@ -1,7 +1,8 @@
 # Review of MAC32 draft 0.6 (interface 1.1)
 
 From an Intel PRO/1000 driver (151 PCI ids) ported from NDIS 2. The first review was of draft 0.3; most of it is settled by 0.5 and 0.6, thank you.
-The port runs against an imitation of PROTMAN and the stack written from the draft; this project has not run it on OS/2 yet.
+The port was tested against an imitation of PROTMAN and the stack written from the draft. On 28 December 2026 version 0.3.0 ran on OS/2 on a real I219-V
+(8086:15B8): **MSI through `irq_attach_msi` works there**, with 21805 interrupts, 144 MB received and no lost frame.
 
 ## Settled
 
@@ -19,7 +20,7 @@ The port runs against an imitation of PROTMAN and the stack written from the dra
 ## Open
 
 1. **An MSI that is attached but never arrives.** `irq_attach_msi` can return 0 on a board whose MSIs do not work. This driver notices (its timer finds causes
-   but no interrupt came), detaches and takes the line. Worth recommending in the guide, since nobody has run MSI on real hardware yet.
+   but no interrupt came), detaches and takes the line. Worth recommending in the guide, since MSI has run on one real machine only.
 2. **Long work.** The advice is short steps armed from the timer. Vendor reset code comes as one function of some 10 to several 100 ms of delays, and cannot be
    cut without rewriting it. A way to run one function on a thread without the driver lock would solve it for every ported driver.
 3. **READ and WRITE after a failed `mac32_init`.** With `MAC32_FAILCALLS` only `log` and `ini_get` may be used, but READ brings a physical address, which has

@@ -5,7 +5,8 @@ interface of Michael Greene's OS2TCPIP project (draft 0.6, interface version 1.1
 All of the driver's own code is 32-bit; the only 16-bit code is MAC32's ready-made template header (`src/mac32/mac32hdr.asm`),
 because OS/2 enters a DEVICE= driver in 16-bit mode.
 
-> **Status: 0.3.0, not run on OS/2 by this project yet.** It needs OS2TCPIP **1.0.0.15 or later** (TRAP 000E under heavy receive with 1.0.0.14, say
+> **Status: 0.3.0 works on a real I219-V** (8086:15B8) with MSI: 144 MB received on its first boot without a lost frame. Bulk sending, cable
+> unplug and long runs are still to be tested. It needs OS2TCPIP **1.0.0.15 or later** (TRAP 000E under heavy receive with 1.0.0.14, say
 > its authors), and **1.0.0.17 for MSI**:
 > its own `PROTMAN.OS2` (device `MAC32$`) and `AFINETK.SYS`, which are not part of
 > this repository or of the draft. **It does not work with IBM's PROTMAN or TCP/IP: use `main` (E1000EM.OS2) there.**
