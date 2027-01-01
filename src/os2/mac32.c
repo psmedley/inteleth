@@ -3,7 +3,7 @@
  * mac32.c - the driver as a MAC32 MAC: mac32_card and its calls, PROTOCOL.INI, the defer, frames to and from the stack,
  * and the device's own requests. It takes the place of the NDIS build's ndis.c, strat.c and all 16-bit code.
  *
- * Who runs where (src/mac32/mac32.h, Notes, draft 0.6):
+ * Who runs where (src/mac32/mac32.h, Notes, draft 0.9):
  *   mac32_init                 INITCOMPLETE, task time: the whole bring-up; delays may block
  *   mac_isr, mac_timer         interrupt time: card_lock, svc->defer and svc->log only
  *   mac_defer                  task time, one pass at a time (g_indefer): receive, link, filters, resets, tx_ready. The only
@@ -456,10 +456,24 @@ static USHORT ini_num(const char *key, USHORT dflt, USHORT lo, USHORT hi)
    for (i = 0; i < len && s[i] >= '0' && s[i] <= '9' && n < 100000UL; i++)
       n = n * 10 + (ULONG)(s[i] - '0');
    if (i == 0 || i < len || n < lo || n > hi) {
-      SVC->log(M, DRV_NAME ": %s is not a number from %u to %u: %u taken", key, (unsigned)lo, (unsigned)hi, (unsigned)dflt);
+      SVC->log(M, "%s: %s is not a number from %u to %u: %u taken", M->name, key, (unsigned)lo, (unsigned)hi, (unsigned)dflt);
       return dflt;
    }
    return (USHORT)n;
+}
+
+/* A second DEVICE= line is a second copy of this driver for a second card. PROTMAN has put E1KEM2$ (E1KEM3$, ...) into m->name then,
+ * and without ADAPTER that copy takes the adapter of its number, not the first one again. */
+static USHORT g_instance = 1;
+
+static void instance_read(void)
+{
+   const char *n = M->name;
+   USHORT i;
+
+   for (i = 0; i < sizeof(M->name) - 1 && n[i] && n[i] != '$'; i++) ;
+   if (n[i] == '$' && i > 0 && n[i - 1] >= '2' && n[i - 1] <= '9')
+      g_instance = (USHORT)(n[i - 1] - '0');
 }
 
 static void ini_read(void)
@@ -467,13 +481,13 @@ static void ini_read(void)
    char s[20];
    int  len, i, d;
 
-   g_cfg_adapter = ini_num("ADAPTER", 1, 1, MAX_ADAPTERS);
+   g_cfg_adapter = ini_num("ADAPTER", g_instance, 1, MAX_ADAPTERS);
    g_cfg_fc      = ini_num("FLOWCONTROL", 3, 0, 3);
    g_cfg_irq     = ini_num("IRQ", 0, 1, 254);
    g_cfg_msi     = ini_num("MSI", 1, 0, 1);
    g_cfg_speed   = ini_num("SPEED", 0, 0, 1000);
    if (g_cfg_speed && g_cfg_speed != 10 && g_cfg_speed != 100 && g_cfg_speed != 1000) {
-      SVC->log(M, DRV_NAME ": SPEED is not 10, 100 or 1000: all offered");
+      SVC->log(M, "%s: SPEED is not 10, 100 or 1000: all offered", M->name);
       g_cfg_speed = 0;
    }
    len = ini_str("DUPLEX", s, sizeof(s));
@@ -493,7 +507,7 @@ static void ini_read(void)
           (g_mymac[0] | g_mymac[1] | g_mymac[2] | g_mymac[3] | g_mymac[4] | g_mymac[5]))
          g_cfgmac = 1;
       else
-         SVC->log(M, DRV_NAME ": NETADDRESS is not 12 hex digits of an individual address: not taken");
+         SVC->log(M, "%s: NETADDRESS is not 12 hex digits of an individual address: not taken", M->name);
    }
 }
 
@@ -501,7 +515,7 @@ static void ini_read(void)
 void stk_log(const char *what, ULONG v)
 {
    if (SVC)
-      SVC->log(M, DRV_NAME ": %s (%08x)", what, (unsigned)v);
+      SVC->log(M, "%s: %s (%08x)", M->name, what, (unsigned)v);
 }
 
 void stk_set_mac(const UCHAR *perm, const UCHAR *curr)
@@ -517,17 +531,26 @@ int MAC32_CALL mac32_init(struct mac32 *m, const char *args)
    card_lock_init();
    if (lock_segments())
       dd_err("KernVMLock failed on the driver's own memory, going on", 0);
+   instance_read();
    ini_read();
    if (pci_find()) {
       dd_err("no supported Intel PRO/1000 (em, lem) adapter found", 0);
       return 1;
    }
+   if (g_cfg_adapter > g_nadapt && g_instance > 1) {   /* the first adapter belongs to another copy */
+      dd_err("no adapter for this DEVICE= line, found only", g_nadapt);
+      return 1;
+   }
    if (g_cfg_adapter > g_nadapt) {
-      m->svc->log(m, DRV_NAME ": ADAPTER = %u, but there are only %u: the first one taken", (unsigned)g_cfg_adapter,
+      m->svc->log(m, "%s: ADAPTER = %u, but there are only %u: the first one taken", M->name, (unsigned)g_cfg_adapter,
                   (unsigned)g_nadapt);
       g_cfg_adapter = 1;
    }
    pci_select((USHORT)(g_cfg_adapter - 1));
+   if (g_instance > 1 && hw_taken()) {          /* ADAPTER names the same one in both sections, or in one only */
+      dd_err("another copy of this driver runs this adapter, see ADAPTER", g_cfg_adapter);
+      return 1;
+   }
    dd_step(2);
    if (mem_init()) {
       dd_err("no memory for the rings and buffers", 0);
@@ -543,8 +566,8 @@ int MAC32_CALL mac32_init(struct mac32 *m, const char *args)
       return 1;
    }
    dd_step(4);
-   m->svc->log(m, DRV_NAME ": " DRV_VERSION " %s, %s %u, %02x-%02x-%02x-%02x-%02x-%02x",
-               hw_match(g_pci_ven, g_pci_dev), g_msi ? "MSI, line was" : "IRQ", (unsigned)g_pci_irq, m->cur_addr[0], m->cur_addr[1], m->cur_addr[2],
+   m->svc->log(m, "%s: " DRV_NAME " " DRV_VERSION " %s, %s %u, %02x-%02x-%02x-%02x-%02x-%02x",
+               M->name, hw_match(g_pci_ven, g_pci_dev), g_msi ? "MSI, line was" : "IRQ", (unsigned)g_pci_irq, m->cur_addr[0], m->cur_addr[1], m->cur_addr[2],
                m->cur_addr[3], m->cur_addr[4], m->cur_addr[5]);
    return 0;
 }
@@ -585,7 +608,7 @@ void stk_status(void)
 {
    struct mac32_stats *s = &M->stats;
 
-   ps("MAC32 "); ps(g_open ? "OPEN" : "not-open"); ps(" filter=");
+   ps("MAC32 "); ps(M->name); ps(g_open ? " OPEN" : " not-open"); ps(" filter=");
    if (g_want_direct) ps("D");
    if (g_want_bcast) ps("B");
    if (g_want_multi) ps("M");

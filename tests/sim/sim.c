@@ -6,7 +6,7 @@
  * services it imports, plays CONFIG.SYS (INIT, INITCOMPLETE), PROTMAN (\\DEV\\MAC32$, struct mac32_svc) and the stack, and
  * exchanges frames with tests/sim/peer.py. Runs at CPL 0 throughout, on one CPU, without paging.
  *
- * It stops the test when the driver breaks a rule of the MAC32 draft 0.6: a call into the stack at interrupt time or with a
+ * It stops the test when the driver breaks a rule of the MAC32 draft 0.9: a call into the stack at interrupt time or with a
  * spinlock held, a spinlock taken twice or with interrupts on, an interrupt handler that leaves the card unmasked, more than
  * 256 frames without rx_deliver, irq_attach_msi or irq_detach with the card unmasked, a service of 1.1 used on a PROTMAN of
  * 1.0, any service but log and ini_get after a failed mac32_init. MSIs are real: from the emulated card to the local APIC.
@@ -68,7 +68,7 @@ static u8 sis[256] __attribute__((aligned(4)));
 #define MS (*(volatile u32 *)(sis + 4))
 static volatile u32 ticks;                       /* true ms; the kernel's counter moves every 32 ms like OS/2's */
 static u16 drv_ds, drv_cs;
-static struct mac32 *card; static u32 bar0;
+static struct mac32 *card; static u32 bar0; static int inst = 1, old_pm;   /* inst 2: this is the second DEVICE= line */
 static int (*irq_fn[16])(struct mac32 *); static void (*tmr_fn)(struct mac32 *); static u32 tmr_ms;
 static void (*defer_fn)(struct mac32 *); static volatile u32 defer_armed; static u32 defer_runs;
 static u32 msi_loc, msis; static int msi_mode, msi_on, gone, is_open;   /* msi_mode: 0 none, 1 works, 2 never arrives */
@@ -201,9 +201,9 @@ static void s_rx_deliver(struct mac32 *m)
    u32 n = queued; (void)m; stk("rx_deliver"); queued = 0;
    for (u32 i = 0; i < n; i++) { struct buf *b = &bufs[qh[i]]; rx_frame(b->d, b->len); b->st = 0; }
 }
-static u32 readies, ready_send, links, link_up, filter, nmc; static uint64_t link_bps; static u8 mcl[40][6];
+static u32 busied, readies, ready_send, links, link_up, filter, nmc; static uint64_t link_bps; static u8 mcl[40][6];
 static u32 ctl(u8 type, u32 seq, u32 len);
-static void s_tx_ready(struct mac32 *m) { (void)m; stk("tx_ready"); readies++; if (ready_send) { ready_send = 0; ctl('A', 1, 64); } }
+static void s_tx_ready(struct mac32 *m) { (void)m; stk("tx_ready"); if (!busied) die("tx_ready without a MAC32_BUSY before it"); busied = 0; readies++; if (ready_send) { ready_send = 0; ctl('A', 1, 64); } }
 static void s_link(struct mac32 *m, int up, uint64_t bps) { (void)m; stk("link"); links++; link_up = up; link_bps = bps; pr("SIM: link %d, %d Mbit/s\n", up, (u32)bps / 1000000); }
 static unsigned s_get_filter(struct mac32 *m) { (void)m; stk("get_filter"); return filter; }
 static unsigned s_get_mclist(struct mac32 *m, uint8_t (*out)[6], unsigned max) { (void)m; stk("get_mclist"); for (u32 i = 0; i < nmc && i < max; i++) memcpy(out[i], mcl[i], 6); return nmc; }
@@ -211,10 +211,10 @@ static unsigned s_get_mclist(struct mac32 *m, uint8_t (*out)[6], unsigned max) {
 static int ci(char a, char b) { if (a >= 'a' && a <= 'z') a -= 32; if (b >= 'a' && b <= 'z') b -= 32; return a == b; }
 static int s_ini_get(struct mac32 *m, const char *key, char *val, unsigned len)
 {
-   const char *p = ini, *e = ini + inilen; int in = 0; (void)m;
+   const char *p = ini, *e = ini + inilen; int in = 0, nth = 0; (void)m;
    while (p < e) {
       const char *l = p, *k = key; while (p < e && *p != '\n') p++; const char *q = p++; while (l < q && (*l == ' ' || *l == '\t')) l++;
-      if (*l == '[') { in = l[1] == 'E'; continue; }
+      if (*l == '[') { if (l[1] == 'E') nth++; in = l[1] == 'E' && nth == inst; continue; }
       if (!in || *l == ';') continue;
       while (l < q && *k && ci(*l, *k)) l++, k++;
       if (*k) continue;
@@ -317,9 +317,14 @@ u32 dos_c(u8 *st)
    case 1: return 0;
    case 3: { u32 n = A16(a, 4); char *t = (char *)lin(A32(a, 6)); for (u32 i = 0; i < n; i++) pc(t[i]); *(u16 *)lin(A32(a, 0)) = n; return 0; }
    case 4: {
-      if (A16(a, 0) != 6 || A16(a, 2) != MAC32_IOC_CAT || A16(a, 4) != MAC32_IOC_REGISTER || A32(a, 10)) die("MAC32$ IOCtl");
+      u32 fn = A16(a, 4); char *nm = A32(a, 10) ? (char *)lin(A32(a, 10)) : 0;
+      if (A16(a, 0) != 6 || A16(a, 2) != MAC32_IOC_CAT) die("MAC32$ IOCtl");
+      if (fn == MAC32_IOC_REGNEXT && old_pm) return 0xFF03;
+      if (fn != (old_pm ? MAC32_IOC_REGISTER : MAC32_IOC_REGNEXT) || (nm == 0) != old_pm) die("MAC32$ IOCtl %x", fn);
       card = *(struct mac32 **)lin(A32(a, 6));
       if (card->size != sizeof *card || card->version != MAC32_VERSION || !card->ops || !streq(card->name, "E1KEM$")) die("struct mac32");
+      if (inst == 2) memcpy(card->name, "E1KEM2$", 8);
+      if (nm) { memset(nm, ' ', 8); for (int i = 0; i < 8 && card->name[i]; i++) nm[i] = card->name[i]; }
       card->svc = &svc; return 0; }
    }
    die("16-bit API %d", idx); return 0;
@@ -402,9 +407,11 @@ static u32 rx_n, rx_bad, rx_expect, rx_gaps, rx_bcast, rx_mcast, rx_other, last_
 static u8 last[1600]; static u32 fails;
 static void check(int ok, const char *what) { pr(ok ? "  ok    %s\n" : "  FAIL  %s\n", what); if (!ok) fails++; }
 
-static int transmit(const u8 *f, u32 n)
+static int transmit_(const u8 *f, u32 n);
+static int transmit(const u8 *f, u32 n) { int r = transmit_(f, n); if (r == MAC32_BUSY) busied = 1; return r; }
+static int transmit_(const u8 *f, u32 n)
 {
-   static u8 b[1600]; int r; memcpy(b, f, n); r = card->ops->transmit(card, b, n); memset(b, 0xEE, n); return r;
+   static u8 b[1600]; int r; memcpy(b, f, n); r = card->ops->transmit(card, b, n); if (memcmp_(b, f, n)) die("transmit changed the frame"); memset(b, 0xEE, n); return r;
 }
 /* test frame: ethertype 88B5, type, seq (4), length (2), pattern */
 static u32 mk(u8 *f, const u8 *dst, u8 type, u32 seq, u32 len)
@@ -533,19 +540,27 @@ int main(u32 *mb)
    if (mb[5] < 2) die("need two modules: driver, PROTOCOL.INI");
    ini = (const char *)mod[4]; inilen = mod[5] - mod[4];
    load((u8 *)mod[0]);
-   if (arg(cmd, "svc10")) { svc.size = 100; svc.version = 0x100; svc.pci_next = (void *)s_not10; svc.irq_attach_msi = (void *)s_not10; }
+   if (arg(cmd, "svc10")) { svc.size = 100; svc.version = 0x100; old_pm = 1; svc.pci_next = (void *)s_not10; svc.irq_attach_msi = (void *)s_not10; }
+   if (arg(cmd, "inst2")) inst = 2;
    msi_mode = arg(cmd, "msidead") ? 2 : arg(cmd, "nomsi") ? 0 : 1;
    sti();
 
    memcpy(sim16_data + 0x80, "E1KEM32.OS2\0", 14); *(u32 *)(RP + 18) = (SIMDS << 16) | 0x80; *(u32 *)(RP + 14) = (SIMCS << 16) | off_devhlp;
    i = strat(0); check(i == 0x100 && card && card->svc == &svc, "INIT registers with MAC32$"); if (fails) quit(0);
+   check(!memcmp_((u8 *)sel_base[drv_ds >> 3] + 10, inst == 2 ? "E1KEM2$ " : "E1KEM$  ", 8), "the device has the name of the card");
+   u32 tk = 0, cmd0 = 0; if (arg(cmd, "taken")) {          /* the adapter looks as if the first copy runs it */
+      for (u32 l = 0; l < 0x400; l++) if (cfg(l, 0) == 0x10D38086) tk = l;
+      if (!tk) die("no 82574L"); u32 b = cfg(tk, 0x10) & ~15u; cfgw(tk, 4, cfg(tk, 4) | 6);
+      *(volatile u32 *)(b + 0x2808) = 4096; *(volatile u32 *)(b + 0x3808) = 4096; *(volatile u32 *)(b + 0x400) = 2; *(volatile u32 *)(b + 0x100) = 2; *(volatile u32 *)(b + 0xD0) = 4; cmd0 = cfg(tk, 4); }
    #define FILL() { u32 sp; asm volatile("movl %%esp,%0" : "=r"(sp)); cli(); memset(simstack, 0x5A, sp - (u32)simstack - 128); sti(); }
    #define USED(w) { for (i = 0; i < 65536 && simstack[i] == 0x5A; i++) ; pr("SIM: stack used " w ": %d bytes\n", 65536 - 16 - i); }
    FILL(); i = strat(0x1F); check(i == 0x100, "INITCOMPLETE"); USED("by bring-up");
    if (arg(cmd, "noadapter")) { check(unregistered == 1 && !dmalive && !maps, "without an adapter: unregistered, nothing left behind"); status();
-      check(is("LASTERR=", "no supported"), "the status text can be read and says why"); check(!kmaps, "its buffers are unmapped");
+      check(is("LASTERR=", tk ? "another copy" : inst == 2 ? "no adapter for this" : "no supported"), "the status text can be read and says why");
+      if (tk) { u32 b = cfg(tk, 0x10) & ~15u; check(cfg(tk, 4) == cmd0 && *(volatile u32 *)(b + 0x100) == 2 && *(volatile u32 *)(b + 0xD0) == 4 && *(volatile u32 *)(b + 0x2808) == 4096, "the first copy's adapter was not touched"); } check(!kmaps, "its buffers are unmapped");
       memcpy(sim16_data + 0x100, "reset\r\nr 00008\r\n", 16); *(u32 *)(RP + 14) = (u32)sim16_data + 0x100; *(u16 *)(RP + 18) = 16; *(u16 *)(RP + 24) = 4; check(strat(8) == 0x100, "a command does no harm");
       check(strat(0x1C) == 0x100, "SHUTDOWN"); quit(!fails); }
+   { const char *w = inst == 2 ? "L E1KEM2$: E1KEM32 " : "L E1KEM$: E1KEM32 "; u32 q = 0; for (u32 k = 0; k < logn && !q; k++) { u32 j = 0; while (w[j] && logbuf[k + j] == w[j]) j++; q = !w[j]; } check(q, "the log has the start-up line under the card's name"); }
    check(!unregistered && card->max_frame == 1514 && card->media == MAC32_MEDIA_ETHER, "mac32_init");
    bar0 = cfg(devs[0][1], 0); for (i = 0; i < ndevs; i++) if ((devs[i][0] & 0xffff) == 0x8086) { u32 id = devs[i][0] >> 16; if (id == 0x100E || id == 0x100C || id == 0x100F || id == 0x10D3) bar0 = cfg(devs[i][1], 0x10) & ~15u; }
    memcpy(mymac, card->cur_addr, 6);

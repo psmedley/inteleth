@@ -19,6 +19,7 @@
    ; Everything below is optional.
 
    ; Which adapter to drive when there are several (1 = the first on the PCI bus). FOUND= in the status text lists them.
+   ; With several DEVICE= lines each copy takes the adapter of its number; give ADAPTER in all sections or in none.
    ; ADAPTER = 2
 
    ; Use this station address instead of the adapter's own.
@@ -37,3 +38,8 @@
 
    ; Hook this interrupt line instead of the one the PCI configuration names; no MSI then.
    ; IRQ = 18
+
+; A second adapter: a second DEVICE=...\E1KEM32.OS2 line, this section, and Bindings = E1KEM32_NIF,E1KEM322_NIF above.
+; [E1KEM322_NIF]
+;
+;    DriverName = E1KEM2$

@@ -9,7 +9,7 @@
 #include "os2dd.h"
 
 #define DRV_NAME        "E1KEM32"
-#define DRV_VERSION     "0.3.0"
+#define DRV_VERSION     "0.4.0"
 
 /* ---- trace, status text (dbg.c) ---------------------------------------------------------------- */
 void   tstr(const char *s);                     /* COM1 */
@@ -108,6 +108,7 @@ const char *hw_match(USHORT ven, USHORT dev);   /* the adapter's name, NULL = no
 USHORT hw_id(USHORT i);                         /* the i-th device id, 0 = end */
 extern USHORT g_hw_ready, g_hw_failed, g_hw_state;
 extern ULONG  g_link_speed;                     /* 0 = no link, else 10 / 100 / 1000 */
+int    hw_taken(void);                          /* 1 = the selected adapter runs already, with rings like ours; only looks */
 int    hw_up(void);                             /* INITCOMPLETE, task time: may block */
 void   hw_shutdown(void);
 int    hw_irq(void);                            /* INTERRUPT TIME: 1 = ours (adapter now masked) */

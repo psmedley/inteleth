@@ -1062,6 +1062,24 @@ static int attach(struct e1000_hw *hw)
    return em_start(hw);
 }
 
+/* Before anything is written to the adapter. Firmware and boot ROMs use much smaller rings. */
+int hw_taken(void)
+{
+   volatile UCHAR *r;
+   int taken;
+
+   if (!g_bar0 || !(pci_cfg_rd16(0x04) & 0x0002))       /* memory space off: nobody uses it */
+      return 0;
+   r = (volatile UCHAR *)phys_ioremap(g_bar0, 0x4000UL);
+   if (!r)
+      return 0;
+   taken = (*(volatile ULONG *)(r + E1000_RCTL) & E1000_RCTL_EN) && (*(volatile ULONG *)(r + E1000_TCTL) & E1000_TCTL_EN) &&
+           *(volatile ULONG *)(r + E1000_RDLEN(0)) == RX_RING_MAX * 16UL &&
+           *(volatile ULONG *)(r + E1000_TDLEN(0)) == (ULONG)TX_BLOCKS * TX_PERBLK * 16UL;
+   phys_iounmap((void *)r, g_bar0, 0x4000UL);
+   return taken;
+}
+
 int hw_up(void)
 {
    struct e1000_hw *hw = &g_hw;

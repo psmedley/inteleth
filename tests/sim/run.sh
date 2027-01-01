@@ -5,6 +5,8 @@
 #   e1000 (82540EM) e1000-82544gc e1000-82545em e1000e (82574L)   the full test
 #   e1000e above runs on MSI. msi-dead: the MSI never arrives; msi-none: PROTMAN has none; msi-off: PROTOCOL.INI MSI = 0
 #   svc10   the full test on the 82574L with a PROTMAN of MAC32 1.0
+#   card2   the second DEVICE= line (E1KEM2$) without ADAPTER takes adapter 2; card2-none: there is only one; card2-taken: ADAPTER
+#           names the one that the first copy runs
 #   none    no adapter            poll   PROTOCOL.INI IRQ = 5: no interrupt ever arrives
 #   second  two adapters, ADAPTER = 2 and NETADDRESS
 cd "$(dirname "$0")" || exit 1
@@ -14,7 +16,7 @@ gcc -m32 -O1 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -mno-sse -mno
     -Wall -Wno-main -Wno-misleading-indentation -c sim.c -o "$T/sim.o" &&
 ld -m elf_i386 -z noexecstack --no-warn-rwx-segments -T link.ld -o "$T/sim.elf" "$T/low.o" "$T/sim.o" || exit 1
 rc=0
-[ $# -gt 0 ] || set -- e1000 e1000-82544gc e1000-82545em e1000e svc10 msi-dead msi-none msi-off none poll second
+[ $# -gt 0 ] || set -- e1000 e1000-82544gc e1000-82545em e1000e svc10 msi-dead msi-none msi-off none poll second card2 card2-none card2-taken
 for dev; do
    ini=protocol.ini
    case $dev in
@@ -23,6 +25,12 @@ for dev; do
            ini="$T/poll.ini"; { cat protocol.ini; echo "IRQ = 5"; } >"$ini" ;;
    second) d="-nic none -device e1000,addr=5 -device e1000e,addr=6,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="basic expect=MAC=02:AA:BB:CC:DD:01 PERMANENT=52:54:00:12:34:56,"
            ini="$T/second.ini"; { cat protocol.ini; printf 'Adapter=2 ; the 82574L\r\nNetAddress = "02AABBCCDD01"'; } >"$ini" ;;
+   card2*) d="-nic none -device e1000,addr=5 -device e1000e,addr=6,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="basic inst2 expect=MAC32 E1KEM2$ OPEN,"
+           ini="$T/card2.ini"; { cat protocol.ini; printf '\r\n[E1KEM322_NIF]\r\n   DriverName = E1KEM2$\r\n'; } >"$ini"
+           case $dev in
+           card2-none) d="-device e1000,netdev=n0"; a="noadapter inst2" ;;
+           card2-taken) a="noadapter inst2 taken"; echo '   ADAPTER = 2' >>"$ini" ;;
+           esac ;;
    e1000e) d="-device $dev,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="linktest expect=IRQ=MSI hooked," ;;
    svc10)  d="-device e1000e,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="linktest svc10 expect= INTx hooked," ;;
    msi-dead) d="-device e1000e,netdev=n0,mac=52:54:00:12:34:56"; m=q35; a="basic msidead expect= INTx hooked," ;;

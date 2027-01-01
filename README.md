@@ -1,13 +1,14 @@
 # E1KEM32 - Intel PRO/1000 Ethernet for OS/2 and ArcaOS, 32-bit interface
 
 **Branch `mac32`.** The driver of `main` without NDIS 2: it talks to the network stack through **MAC32**, the flat 32-bit driver
-interface of Michael Greene's OS2TCPIP project (draft 0.6, interface version 1.1). The adapter side is the same FreeBSD em(4)/lem(4) and Intel shared code.
+interface of Michael Greene's OS2TCPIP project (draft 0.9, interface version 1.2). The adapter side is the same FreeBSD em(4)/lem(4) and Intel shared code.
 All of the driver's own code is 32-bit; the only 16-bit code is MAC32's ready-made template header (`src/mac32/mac32hdr.asm`),
 because OS/2 enters a DEVICE= driver in 16-bit mode.
 
-> **Status: 0.3.0 works on a real I219-V** (8086:15B8) with MSI: 144 MB received on its first boot without a lost frame. Bulk sending, cable
+> **Status: 0.4.0, tested in emulation only.** 0.3.0, the same but for the support of a second card, works on a real I219-V (8086:15B8) with MSI:
+> 144 MB received on its first boot without a lost frame. Bulk sending, cable
 > unplug and long runs are still to be tested. It needs OS2TCPIP **1.0.0.15 or later** (TRAP 000E under heavy receive with 1.0.0.14, say
-> its authors), and **1.0.0.17 for MSI**:
+> its authors), **1.0.0.17 for MSI**, and one **newer than 1.0.0.19 for a second card**:
 > its own `PROTMAN.OS2` (device `MAC32$`) and `AFINETK.SYS`, which are not part of
 > this repository or of the draft. **It does not work with IBM's PROTMAN or TCP/IP: use `main` (E1000EM.OS2) there.**
 > It passes `tests/sim`, which runs the built `E1KEM32.OS2` under QEMU with OS/2 and the stack imitated.
@@ -18,10 +19,11 @@ because OS/2 enters a DEVICE= driver in 16-bit mode.
 
 | | `main`, E1000EM.OS2 | this branch, E1KEM32.OS2 |
 |---|---|---|
-| Interface | NDIS 2.0.1, any OS/2 stack | MAC32 1.1 (draft 0.6), and 1.0; OS2TCPIP only |
+| Interface | NDIS 2.0.1, any OS/2 stack | MAC32 1.0 to 1.2 (draft 0.9); OS2TCPIP only |
 | 16-bit code of its own | startup16, ndis16, rt32, segments | none |
 | Receive | buffers lent to the protocol, no copy in the driver | one copy into the stack's buffer |
 | Interrupts | MSI for PCI Express parts through ACPI.PSD, else INTx | the same, through MAC32's `irq_attach_msi`; back to INTx when no MSI ever arrives |
+| Adapters per system | one | several, one `DEVICE=` line each |
 | Resource Manager | registers adapter and resources | no: MAC32 has no service for it |
 | Adapters, SPEED, DUPLEX, FLOWCONTROL, ADAPTER, IRQ, MSI, NETADDRESS | yes | the same |
 | `copy \DEV\E1KEM$ con`, `echo reset` | yes | the same |
@@ -31,7 +33,7 @@ Both use the device name `E1KEM$`: load only one of them.
 ## Adapters
 
 As on `main`: lem class 82540 to 82547, em class 82571 to 82583, ICH8 to ICH10, 82577 to I219. `src/em/em_ids.c` lists the PCI ids. Tested
-in emulation: 82540EM, 82544GC, 82545EM, 82574L. One adapter per system; `ADAPTER = n` chooses. Frames up to 1514 bytes.
+in emulation: 82540EM, 82544GC, 82545EM, 82574L. Frames up to 1514 bytes.
 
 ## Install
 
@@ -41,6 +43,10 @@ With OS2TCPIP installed and working:
 2. Add `DEVICE=C:\IBMCOM\MACS\E1KEM32.OS2` after OS2TCPIP's PROTMAN.OS2.
 3. PROTOCOL.INI: a section with `DriverName = E1KEM$`, named in the protocol's `Bindings`; see `install/PROTOCOL.INI.example`.
 4. Reboot. `copy \DEV\E1KEM$ con` prints the driver's state.
+
+**A second adapter** is a second, identical `DEVICE=` line. That copy is called `E1KEM2$` (then `E1KEM3$`, ...): it needs a PROTOCOL.INI section of its own
+with `DriverName = E1KEM2$`, also named in `Bindings`, and prints its state from `\DEV\E1KEM2$`. Copy n takes the nth adapter on the PCI bus. To choose
+yourself, give `ADAPTER = n` in **every** section: a copy refuses an adapter that an earlier one runs.
 
 ## Building
 

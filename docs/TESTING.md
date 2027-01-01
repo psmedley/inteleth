@@ -25,18 +25,20 @@ OS2TCPIP itself. Another process is the other end of the wire. For each of 82540
 and in further runs: no adapter (and its status text), polling with a dead interrupt line, choice of the second adapter, NETADDRESS.
 
 The 82574L runs on MSI, delivered by the emulated card, and once more on its line with a PROTMAN of MAC32 1.0. Further runs: an MSI that never arrives,
-none to be had, `MSI = 0`.
+none to be had, `MSI = 0`. The second `DEVICE=` line: it takes the second adapter, fails when there is only one, and leaves an adapter alone that another
+copy runs. The two copies were not run at the same time.
 
 The run stops when the driver breaks a rule of the draft: a call into the stack at interrupt time or with a spinlock held, a spinlock taken
 twice or with interrupts on, a handler that leaves the adapter unmasked, more than 256 frames without `rx_deliver`, a receive buffer overrun, `irq_attach_msi` or
-`irq_detach` with the adapter unmasked, a 1.1 service on a 1.0 PROTMAN, a service other than `log` and `ini_get` after a failed start.
+`irq_detach` with the adapter unmasked, a 1.1 service on a 1.0 PROTMAN, a service other than `log` and `ini_get` after a failed start,
+a frame changed by `transmit`, `tx_ready` without a MAC32_BUSY before it.
 Drivers broken on purpose were each caught.
 
 `tests/rt64/run.sh` checks the 64-bit arithmetic helpers.
 
 ## What has not
 
-* on OS/2: bulk sending, cable out and in, a reset, a warm restart, the interrupt line instead of MSI, runs longer than some minutes
+* on OS/2: version 0.4.0, two copies for two adapters, bulk sending, cable out and in, a reset, a warm restart, the interrupt line instead of MSI, runs longer than some minutes
 * **two CPUs**: the harness has one, and the MAC32 guide asks for a run on two after every change to locking
 * any real adapter but one I219-V; shared interrupt lines; every family other than the four above, in particular **all ICH and PCH parts but that I219-V** (82566 to I219)
 * real link negotiation, 10/100 Mbit/s and half duplex, fiber, and the errata workarounds; throughput

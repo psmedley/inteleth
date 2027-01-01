@@ -20,6 +20,12 @@ memory and starts it, so the link is usually up when the stack calls `open`. Fra
 `mac32_init` gives everything back and fails, and the template unregisters the driver. The status text can still be read then (MAC32_FAILCALLS):
 its buffer is mapped through KEE, because PROTMAN's services are gone except `log` and `ini_get`.
 
+## Several adapters
+
+Each `DEVICE=` line is a copy of the driver with its own data; PROTMAN puts `E1KEM2$`, ... into `mac32_card.name`. The digit is the default of
+ADAPTER. A later copy whose adapter does not exist does not fall back to the first, and it refuses one that already runs with rings like ours
+(`hw_taken`, which only reads).
+
 ## Contexts and locks
 
 | Context | Does |
@@ -41,7 +47,7 @@ and possibly `transmit` run without it. It also means that a long defer (a reset
 
 ## Interrupt
 
-An adapter of the em class (PCI Express) gets an MSI when MAC32 is 1.1 and ACPI.PSD has a vector, else the line in PCI register 3Ch or `IRQ = n`. The
+An adapter of the em class (PCI Express) gets an MSI when MAC32 is 1.1 or later and ACPI.PSD has a vector, else the line in PCI register 3Ch or `IRQ = n`. The
 adapter is masked around attaching and detaching. While no interrupt has ever arrived the timer looks for causes itself; if it finds eight and still no
 MSI came, the defer goes back to the interrupt line.
 
